@@ -13,6 +13,10 @@ Given a planar graph with topographic parameters assigned to each node, fastlem 
 The **[fastlem web simulator](https://fastlem.peruki.dev/)** is available to try out manually creating virtual terrain with fastlem.
 ![fastlemweb2](https://github.com/TadaTeruki/fastlem/assets/69315285/1a98d63d-853d-4e76-bba5-b399f4772bf2)
 
+## Agents
+
+Coding agents should start by reading `agents/README.md`. 
+
 ## Installation
 
 
