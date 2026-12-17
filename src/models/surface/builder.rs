@@ -28,13 +28,13 @@ pub enum ModelBuilderError {
 /// - `bound_min` and `bound_max` are the bounding rectangle of the sites. If not set, the bounding rectangle will be computed from the sites.
 ///    This parameter is used to calculate the area or to relocate the sites to apploximately evenly spaced positions using Lloyd's algorithm.
 #[derive(Default, Clone)]
-pub struct TerrainModel2DBulider {
+pub struct TerrainModel2DBuilder {
     sites: Option<Vec<Site2D>>,
     bound_min: Option<Site2D>,
     bound_max: Option<Site2D>,
 }
 
-impl TerrainModel2DBulider {
+impl TerrainModel2DBuilder {
     pub fn from_random_sites(num: usize, bound_min: Site2D, bound_max: Site2D) -> Self {
         let mut rng: StdRng = SeedableRng::from_seed([0u8; 32]);
         let sites = (0..num)

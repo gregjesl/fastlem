@@ -38,10 +38,10 @@ fastlem follows the **Salève** model[1], which is an analytical model for simul
 
 Terrain data is represented as a planar graph. This graph structure is used to compute all topographic simulations for terrain generation.
 
-For fastlem with 2D model, `TerrainModel2DBulider` is required to construct the graph from given sites as `TerrainModel2D` by computing a Delaunay triangulation. You can optionally use `relaxate_sites` to move the sites to approximately equal positions using Lloyd's algorithm.
+For fastlem with 2D model, `TerrainModel2DBuilder` is required to construct the graph from given sites as `TerrainModel2D` by computing a Delaunay triangulation. You can optionally use `relaxate_sites` to move the sites to approximately equal positions using Lloyd's algorithm.
 
 ```rust
-let model = TerrainModel2DBulider::from_random_sites(num, bound_min, bound_max) // generate sites randomly
+let model = TerrainModel2DBuilder::from_random_sites(num, bound_min, bound_max) // generate sites randomly
     .relaxate_sites(1) // relaxate sites using Lloyd's algorithm
     .unwrap()
     .build() // build
@@ -64,6 +64,8 @@ let terrain_generator = TerrainGenerator::default()
 
  - **is_outlet** is whether the site can be an outlet (including oceans) or not. If `is_outlet`, the elevation is always set to 0.0.
  - **erodibility** is the erodibility of the site. This is the main parameter that determines the shape of the terrain.
+
+The stream power exponent can also be configured per generator with `TerrainGenerator::set_m_exp(m)`. The celerity of water is computed as `erodibility * drainage_area^m`. `m` must be a finite number greater than zero (otherwise `GenerationError::InvalidMExp` is returned); the default is `0.5`, which reproduces the original behavior.
 
 ### Generate terrain
 
@@ -162,6 +164,11 @@ MPL-2.0
 |**Advanced Terrain Generation**|**Terrain Generation from Given Parameters**|
 |:---:|:---:|
 |![Advanced Terrain Generation](images/out/terrain_generation_advanced.png)|![Terrain Generation from Given Parameters](images/out/sample_terrain.png)|
-|```$ cargo run --example terrain_generation_advanced --release```|```$ cargo run --example sample_terrain --release```|
+|```$ cargo run --example terrain_generation_advanced --release```|```$ cargo run --example sample_terrain --release```
+
+|**Settlement Locations**|
+|:---:|
+|![Settlement Locations](images/out/settlement_locations.png)|
+|```$ cargo run --example settlement_locations --release```|
 
 

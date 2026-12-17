@@ -1,5 +1,5 @@
 use fastlem::core::traits::Model;
-use fastlem::models::surface::{builder::TerrainModel2DBulider, sites::Site2D};
+use fastlem::models::surface::{builder::TerrainModel2DBuilder, sites::Site2D};
 use rand::Rng;
 mod voronoi_visualizer;
 use voronoi_visualizer::voronoi_visualizer::Visualizer;
@@ -20,7 +20,7 @@ fn test_random_delaunay() {
         sites.push(Site2D { x, y });
     }
 
-    let model = TerrainModel2DBulider::default()
+    let model = TerrainModel2DBuilder::default()
         .set_sites(sites)
         .set_bounding_box(Some(bound_min), Some(bound_max))
         .relaxate_sites(1)
@@ -29,6 +29,9 @@ fn test_random_delaunay() {
         .unwrap();
 
     let sites = model.sites();
+
+    // the model keeps exactly one site per input site
+    assert_eq!(sites.len(), num);
 
     let image = Visualizer::new(
         sites

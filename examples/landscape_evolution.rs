@@ -1,6 +1,6 @@
 use fastlem::core::parameters::TopographicalParameters;
 use fastlem::lem::generator::TerrainGenerator;
-use fastlem::models::surface::{builder::TerrainModel2DBulider, sites::Site2D};
+use fastlem::models::surface::{builder::TerrainModel2DBuilder, sites::Site2D};
 extern crate fastlem;
 
 fn main() {
@@ -15,7 +15,7 @@ fn main() {
     // This includes a set of sites and graph (created by delaunay triangulation).
     // When `build` method is called, the model is validated and the graph is constructed.
     // When `relaxate_sites` method is called (after `set_bounding_box` method was called), the sites are relocated to apploximately evenly spaced positions using Lloyd's algorithm.
-    let model = TerrainModel2DBulider::from_random_sites(num, bound_min, bound_max)
+    let model = TerrainModel2DBuilder::from_random_sites(num, bound_min, bound_max)
         .relaxate_sites(1)
         .unwrap()
         .build()

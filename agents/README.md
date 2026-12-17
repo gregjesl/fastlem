@@ -68,9 +68,9 @@ src/lem/                       the simulation ("LEM" = Landscape Evolution Model
 src/models/                    implementations of the Model trait
   surface/                     the 2D model (currently the only one)
     sites.rs                   Site2D (pub)
-    builder.rs                 TerrainModel2DBulider  ← upstream typo in the public name
-    model.rs                   TerrainModel2D (new() is pub(super); public path = builder.build())
-    terrain.rs                 Terrain2D (sites(), elevations(), get_elevation())
+    builder.rs                 TerrainModel2DBuilder (name corrected in this fork; upstream spells it wrong)
+    model.rs                   TerrainModel2D (new() is pub(crate); public path = builder.build())
+    terrain.rs                 Terrain2D (new() is pub(crate); sites(), elevations(), get_elevation())
     interpolator.rs            PRIVATE mod: natural-neighbor wrapper
 examples/                      runnable demos, each renders image.png into the CWD
   landscape_evolution.rs       minimal end-to-end (30k sites) — read this first
@@ -92,18 +92,18 @@ agents/                        notes for agents
 | Item | Path | Notes |
 |---|---|---|
 | `Site2D { x, y }` | `models::surface::sites` | Implements `Site`; `From<Site2D> for naturalneighbor::Point` |
-| `TerrainModel2DBulider` | `models::surface::builder` | **Typo is the real name** (upstream). `from_random_sites(n, min, max)` (deterministic seed), `set_sites`, `set_bounding_box`, `relaxate_sites(k)` (Lloyd via voronoice), `add_edge_sites(nx, ny)`, `build()` → `Result<TerrainModel2D, ModelBuilderError>` |
-| `TerrainModel2D` | `models::surface::model` | `new()` is `pub(super)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()` |
+| `TerrainModel2DBuilder` | `models::surface::builder` | `from_random_sites(n, min, max)` (deterministic seed), `set_sites`, `set_bounding_box`, `relaxate_sites(k)` (Lloyd via voronoice), `add_edge_sites(nx, ny)`, `build()` → `Result<TerrainModel2D, ModelBuilderError>` |
+| `TerrainModel2D` | `models::surface::model` | `new()` is `pub(crate)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()` |
 | `TopographicalParameters` | `core::parameters` | `Default`: elevation 0, erodibility 1, uplift 1, not outlet, no max_slope. Builder-style `set_*`. Implements `Lerpable` (spatial interpolation of parameters) |
-| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `generate()` → `Result<Terrain2D, GenerationError>` |
-| `Terrain2D` | `models::surface::terrain` | `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>` |
+| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `generate()` → `Result<Terrain2D, GenerationError>` |
+| `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>` |
 | `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T` |
 | Unit aliases | `core::units` | `Length`, `Elevation`, `UpliftRate`, `Erodibility`, `Area`, `Slope` are all `f64`; `Step = u32` |
 
 ### Minimal usage (also in the root README)
 
 ```rust
-let model = TerrainModel2DBulider::from_random_sites(num, bound_min, bound_max)
+let model = TerrainModel2DBuilder::from_random_sites(num, bound_min, bound_max)
     .relaxate_sites(1)
     .unwrap()
     .build()
@@ -185,21 +185,22 @@ unused `rtree_rs` dependency).
 
 ## 8. Gotchas
 
-- **`TerrainModel2DBulider`** — the "Bulider" typo is the real public name inherited
-  from upstream. Don't "fix" it casually; renaming is a public API break (a rename
-task exists in `agents/kanban/backlog/`).
+- **`TerrainModel2DBuilder`** — the builder's name was corrected in this fork from an
+  upstream spelling error (breaking change, tolerated during `0.1.*`; see the
+  `rename-terrain-model-2d-builder` kanban card for the old name). Do not revert to it.
 - **Private modules**: `lem::stream_tree`, `lem::drainage_basin`,
   `models::surface::interpolator` are *not* re-exported — treat them as
   implementation details.
-- `TerrainModel2D::new()` is `pub(super)` and `Terrain2D::new()` is `pub` but takes a
-  private type, so **external code cannot construct either directly**. The only public
-  construction path is `TerrainModel2DBulider::build()` → `TerrainGenerator::generate()`.
+- Both `TerrainModel2D::new()` and `Terrain2D::new()` are `pub(crate)`
+  (`Terrain2D::new` additionally takes the private `TerrainInterpolator2D`), so
+  **external code cannot construct either directly**. The only public construction path
+  is `TerrainModel2DBuilder::build()` → `TerrainGenerator::generate()`.
 - `set_parameters` must provide **exactly one parameter per site** (1:1 with
   `model.sites()`), otherwise `GenerationError::InvalidNumberOfParameters`.
 - **Outlets**: if no site has `is_outlet = true`, the convex-hull sites become
   outlets. Outlet elevations stay at their initial `base_elevation` (≈ 0 by default).
 - `max_slope` is in **radians**, range `[0, π/2)`; clamping uses `tan(max_slope)`.
-- The stream-power exponent `m` is hardcoded: `DEFAULT_M_EXP = 0.5` in `generator.rs`.
+- The stream-power exponent `m` is configurable via `TerrainGenerator::set_m_exp(m)` (must be finite and > 0, otherwise `GenerationError::InvalidMExp`); the default is `DEFAULT_M_EXP = 0.5` in `generator.rs`.
 - `uplift_rate` defaults to 1.0; upstream docs discourage tuning it.
 - `relaxate_sites` / `add_edge_sites` need a bounding box (set or computed from sites);
   `add_edge_sites` additionally requires sites.

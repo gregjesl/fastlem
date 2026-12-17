@@ -1,6 +1,6 @@
 use fastlem::core::{parameters::TopographicalParameters, traits::Model};
 use fastlem::lem::generator::TerrainGenerator;
-use fastlem::models::surface::{builder::TerrainModel2DBulider, sites::Site2D};
+use fastlem::models::surface::{builder::TerrainModel2DBuilder, sites::Site2D};
 use noise::{NoiseFn, Perlin};
 use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
 
@@ -34,7 +34,7 @@ fn main() {
 
     println!("creating a model...");
 
-    let model = TerrainModel2DBulider::from_random_sites(num, bound_min, bound_max)
+    let model = TerrainModel2DBuilder::from_random_sites(num, bound_min, bound_max)
         .relaxate_sites(1)
         .unwrap()
         .add_edge_sites(None, None)

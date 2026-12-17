@@ -1,6 +1,6 @@
 use fastlem::core::{parameters::TopographicalParameters, traits::Model};
 use fastlem::lem::generator::TerrainGenerator;
-use fastlem::models::surface::{builder::TerrainModel2DBulider, sites::Site2D};
+use fastlem::models::surface::{builder::TerrainModel2DBuilder, sites::Site2D};
 use naturalneighbor::{Interpolator, Lerpable, Point};
 use serde::Deserialize;
 extern crate fastlem;
@@ -47,7 +47,7 @@ fn main() {
     let bound_min = Site2D { x: 0.0, y: 0.0 };
     let bound_max = Site2D { x: 500.0, y: 500.0 };
 
-    let model = TerrainModel2DBulider::from_random_sites(num, bound_min, bound_max)
+    let model = TerrainModel2DBuilder::from_random_sites(num, bound_min, bound_max)
         .relaxate_sites(1)
         .unwrap()
         .build()
