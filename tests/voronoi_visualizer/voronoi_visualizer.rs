@@ -87,8 +87,8 @@ impl Visualizer {
                 x_range
             } else {
                 // calculate x range from nodes
-                let mut min_x = std::f64::MAX;
-                let mut max_x = std::f64::MIN;
+                let mut min_x = f64::MAX;
+                let mut max_x = f64::NEG_INFINITY;
                 for node in self.nodes.iter() {
                     let x = node.0.x;
                     if x < min_x {
@@ -107,8 +107,8 @@ impl Visualizer {
                 y_range
             } else {
                 // calculate y range from nodes
-                let mut min_y = std::f64::MAX;
-                let mut max_y = std::f64::MIN;
+                let mut min_y = f64::MAX;
+                let mut max_y = f64::NEG_INFINITY;
                 for node in self.nodes.iter() {
                     let y = node.0.y;
                     if y < min_y {
@@ -221,8 +221,8 @@ impl Visualizer {
                 weight_range
             } else {
                 // calculate weight range from nodes
-                let mut min_weight = std::f64::MAX;
-                let mut max_weight = std::f64::MIN;
+                let mut min_weight = f64::MAX;
+                let mut max_weight = f64::NEG_INFINITY;
                 for node in self.nodes.iter() {
                     let weight = node.1;
                     if weight < min_weight {

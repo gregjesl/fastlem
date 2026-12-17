@@ -9,7 +9,6 @@ authors = ["Teruki TADA <tadateruki.public@gmail.com>"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-rtree_rs = "0.1.4"
 voronoice = "0.2.0"
 terrain-graph = "1.0.1"
 naturalneighbor = "1.2.2"

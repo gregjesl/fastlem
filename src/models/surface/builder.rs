@@ -286,8 +286,8 @@ impl TerrainModel2DBulider {
         } else if let Some(sites) = &self.sites {
             let bound_min = sites.iter().fold(
                 Site2D {
-                    x: std::f64::MAX,
-                    y: std::f64::MAX,
+                    x: f64::MAX,
+                    y: f64::MAX,
                 },
                 |acc, s| Site2D {
                     x: acc.x.min(s.x),
@@ -306,8 +306,8 @@ impl TerrainModel2DBulider {
         } else if let Some(sites) = &self.sites {
             let bound_max = sites.iter().fold(
                 Site2D {
-                    x: std::f64::MIN,
-                    y: std::f64::MIN,
+                    x: f64::NEG_INFINITY,
+                    y: f64::NEG_INFINITY,
                 },
                 |acc, s| Site2D {
                     x: acc.x.max(s.x),

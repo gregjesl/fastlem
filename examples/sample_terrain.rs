@@ -78,7 +78,7 @@ fn main() {
     ];
 
     let nearest_node = |point: &Point| -> SampleNode {
-        let mut min_dist = std::f64::MAX;
+        let mut min_dist = f64::MAX;
         let mut nearest_node = None;
         for node in &seed_nodes {
             let dist = (point.x - node.x).powi(2) + (point.y - node.y).powi(2);

@@ -43,7 +43,7 @@ fn main() {
     let max_elevation = terrain
         .elevations()
         .iter()
-        .fold(std::f64::MIN, |acc, &n| n.max(acc));
+        .fold(f64::NEG_INFINITY, |acc, &n| n.max(acc));
 
     for imgx in 0..img_width {
         for imgy in 0..img_height {
