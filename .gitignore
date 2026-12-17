@@ -11,3 +11,6 @@ flamegraph.png
 
 # for debugging
 image.png
+
+# Kanban is excluded
+agents/kanban/
