@@ -46,6 +46,19 @@ Pipeline: **sites → model → parameters → simulation loop → terrain**
 5. **Terrain** (`Terrain2D`): sites + elevations + natural-neighbor interpolator
    (crate `naturalneighbor`). `get_elevation(&Site2D)` gives an interpolated
    elevation in O(log N) — used to render images.
+   - Optional **coast** post-step (`Model::apply_coast`, run by `generate()`
+     after the loop when `set_coast` was called): a contiguous arc of the map
+     perimeter (length `width × perimeter`, seeded-random start) is the coast;
+     the band of width `depth × min(map dims)` inside it becomes water
+     (elevation < 0, sea level is 0, sloping down toward the map edge), the
+     beach blends into land over one band width, and everything else is left
+     as generated. `width = 0` → pure land, `width = 1` → island.
+   - Optional **prominences** post-step (`Model::apply_prominences`, run by
+     `generate()` after the coast, when `set_prominences` was called): each
+     `Prominence` is placed at a seeded-random land site (elevation ≥ 0, at
+     least 2 peak radii from the other peaks) and a smooth radial bump is
+     added so the summit ends up exactly at the requested prominence above
+     the surrounding terrain. Water sites are skipped, so water stays water.
 
 Algorithm references (full citations in the root README):
 Steer 2021 (Salève model), Cordonnier et al. 2016 (drainage network).
@@ -61,27 +74,47 @@ src/core/                      fundamental types — no simulation logic
                                Area, Slope; Step = u32
   parameters.rs                TopographicalParameters (builder-style setters, Lerpable impl)
   traits.rs                    Site trait + Model<S,T> trait  ← the extension point for new models
+  coast.rs                     Coast { width, depth } — edge-water parameters (fractions in [0,1])
+  prominence.rs                Prominence { prominence } — the height of one peak above its surroundings
 src/lem/                       the simulation ("LEM" = Landscape Evolution Model)
-  generator.rs                 TerrainGenerator + the full iteration loop (heart of the library)
+  generator.rs                 TerrainGenerator (set_model/set_parameters/set_coast/set_m_exp/set_prominences)
+                               + the full iteration loop (heart of the library)
   stream_tree.rs               PRIVATE mod: flow directions + lake removal
   drainage_basin.rs            PRIVATE mod: per-outlet basin traversal
 src/models/                    implementations of the Model trait
   surface/                     the 2D model (currently the only one)
     sites.rs                   Site2D (pub)
     builder.rs                 TerrainModel2DBuilder (name corrected in this fork; upstream spells it wrong)
-    model.rs                   TerrainModel2D (new() is pub(crate); public path = builder.build())
+    model.rs                   TerrainModel2D (new() is pub(crate); public path = builder.build();
+                               stores the bounding box — bound_min()/bound_max(); implements
+                               Model::apply_coast for the edge water and Model::apply_prominences
+                               for the mountain peaks)
     terrain.rs                 Terrain2D (new() is pub(crate); sites(), elevations(), get_elevation())
     interpolator.rs            PRIVATE mod: natural-neighbor wrapper
 examples/                      runnable demos, each renders image.png into the CWD
+                               (coast.rs and prominences.rs write images/out/<name>/*.png instead)
   landscape_evolution.rs       minimal end-to-end (30k sites) — read this first
   terrain_generation.rs        100k sites + Perlin-noise erodibility/outlets + edge sites
   sample_terrain.rs            parameters interpolated from seed nodes in data/sample.json
   terrain_generation_advanced.rs  showcase: noise-warped faults/reefs, plate vs. continent
                                outlets (~410 lines)
   data/sample.json             seed nodes: {x, y, erodibility, is_outlet}
-tests/                         visual smoke tests (render image.png; no assertions)
+  coast.rs                     no water / partial coast / island (30k sites) → images/out/coast/
+  prominences.rs               mountains on land / along a coast / on an island (30k sites)
+                               → images/out/prominences/
+tests/                         visual smoke tests (render image.png; no assertions), plus
+                               assertion suites for the coast and the prominences
+  coast.rs                     integration tests WITH real assertions (width 0 → pure land and
+                               identical to no-coast; width 1 → island; width 0.5 → contiguous
+                               water band at the requested depth, land connected; invalid
+                               parameters → GenerationError)
+  prominences.rs               integration tests WITH real assertions (summit exactly at the
+                               requested prominence, on land, a distinct local max, water
+                               untouched, works alongside the coast, deterministic; invalid
+                               values → GenerationError::InvalidProminence)
   voronoi_visualizer/          shared helper module — each test does `mod voronoi_visualizer;`
-images/out/                    PNGs referenced by the root README
+images/out/                    PNGs referenced by the root README (coast/*.png and
+                               prominences/*.png for those demos)
 agents/                        notes for agents
   README.md                    this file
   kanban/                      task board: backlog/ → todo/ → in-progress/ → review/ → completed/
@@ -93,11 +126,13 @@ agents/                        notes for agents
 |---|---|---|
 | `Site2D { x, y }` | `models::surface::sites` | Implements `Site`; `From<Site2D> for naturalneighbor::Point` |
 | `TerrainModel2DBuilder` | `models::surface::builder` | `from_random_sites(n, min, max)` (deterministic seed), `set_sites`, `set_bounding_box`, `relaxate_sites(k)` (Lloyd via voronoice), `add_edge_sites(nx, ny)`, `build()` → `Result<TerrainModel2D, ModelBuilderError>` |
-| `TerrainModel2D` | `models::surface::model` | `new()` is `pub(crate)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()` |
+| `TerrainModel2D` | `models::surface::model` | `new()` is `pub(crate)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()`; plus `bound_min()` / `bound_max()` (the sites' bounding box) |
+| `Coast { width, depth }` | `core::coast` | Edge-water parameters: `width` = fraction of the perimeter that is coast (0 = pure land, 1 = island), `depth` = beach distance from the edge as a fraction of the smallest map dimension. Both must be finite and in `[0, 1]`. `Default` = no coast; `Coast::new(width, depth)` |
+| `Prominence` | `core::prominence` | One mountain peak: `prominence` = its height above the surrounding terrain (topographic prominence). Must be a finite, positive number; `Prominence::new(h)` |
 | `TopographicalParameters` | `core::parameters` | `Default`: elevation 0, erodibility 1, uplift 1, not outlet, no max_slope. Builder-style `set_*`. Implements `Lerpable` (spatial interpolation of parameters) |
-| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `generate()` → `Result<Terrain2D, GenerationError>` |
+| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `set_coast(Coast)` (edge water; default = none), `set_prominences(Vec<Prominence>)` (mountain peaks; default = none), `generate()` → `Result<Terrain2D, GenerationError>` |
 | `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>` |
-| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T` |
+| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T`, `create_terrain_with_outlets(&[Elevation], &[usize])`, `apply_coast(&mut [Elevation], &Coast)` and `apply_prominences(&mut [Elevation], &[Prominence])` (both default no-ops; the 2D model shapes the edge water and the peaks) |
 | Unit aliases | `core::units` | `Length`, `Elevation`, `UpliftRate`, `Erodibility`, `Area`, `Slope` are all `f64`; `Step = u32` |
 
 ### Minimal usage (also in the root README)
@@ -135,6 +170,8 @@ only, not in the library.
 | Change simulation math (response time, celerity, slope clamp, convergence) | `src/lem/generator.rs` |
 | Change flow routing / lake handling | `src/lem/stream_tree.rs` |
 | Change basin iteration | `src/lem/drainage_basin.rs` |
+| Coast / edge water (coast arc, water band, blending) | `src/core/coast.rs`, `Model::apply_coast` impl + `perimeter_arc_segments` in `src/models/surface/model.rs`, `set_coast` in `src/lem/generator.rs`, `tests/coast.rs` |
+| Mountains / prominences (peak placement, bump shape) | `src/core/prominence.rs`, `Model::apply_prominences` impl in `src/models/surface/model.rs`, `set_prominences` + `InvalidProminence` in `src/lem/generator.rs`, `tests/prominences.rs` |
 | Add a new model type (e.g. 3D surface) | new `src/models/<dim>/`; implement `Site` + `Model<S, T>` from `src/core/traits.rs`; follow `src/models/surface/` as template |
 | Change model construction (Voronoi, areas, graph, default outlets) | `src/models/surface/builder.rs` |
 | Change elevation interpolation / queries | `src/models/surface/interpolator.rs`, `terrain.rs` |
@@ -158,11 +195,13 @@ Verified with Rust **1.100.1** (2026):
 |---|---|
 | `cargo check --all-targets` | fast compile check (lib + examples + tests) — passes as of HEAD `58710f8` |
 | `cargo build --release` | optimized build |
-| `cargo test` | runs the 3 visual smoke tests (10k sites each; writes `image.png` into CWD, gitignored) |
+| `cargo test` | runs the visual smoke tests plus the assertion suites (`coast.rs`, `prominences.rs`, 10k sites each; writes `image.png` into CWD, gitignored) |
 | `cargo run --example landscape_evolution --release` | minimal demo → `image.png` |
 | `cargo run --example terrain_generation --release` | noise-driven demo |
 | `cargo run --example sample_terrain --release` | seed-node demo (needs `examples/data/sample.json`) |
 | `cargo run --example terrain_generation_advanced --release` | showcase (the nicest output) |
+| `cargo run --example coast --release` | edge-water demo → `images/out/coast/*.png` |
+| `cargo run --example prominences --release` | mountain-peaks demo → `images/out/prominences/*.png` |
 | `cargo doc --open` | local rustdocs (or see docs.rs) |
 
 Always run examples/tests with `--release`; debug builds are slow for 30k–100k sites.
@@ -177,8 +216,9 @@ Always run examples/tests with `--release`; debug builds are slow for 30k–100k
 - Use the **unit aliases** from `core::units` in signatures instead of bare `f64`.
 - **Determinism**: RNGs are intentionally seeded with fixed values
   (`StdRng::from_seed([0u8; 32])` in the builder, `seed_from_u64(0)` in the
-  generator) so output is reproducible. Keep it that way — don't introduce
-  unseeded randomness.
+  generator, `seed_from_u64(COAST_RNG_SEED)` for the coast location,
+  `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations) so output is
+  reproducible. Keep it that way — don't introduce unseeded randomness.
 - Keep `cargo check --all-targets` clean. Known baseline warnings and their fix
 tasks live in `agents/kanban/backlog/` (deprecated `std::f64::*` constants,
 unused `rtree_rs` dependency).
@@ -202,6 +242,11 @@ unused `rtree_rs` dependency).
 - `max_slope` is in **radians**, range `[0, π/2)`; clamping uses `tan(max_slope)`.
 - The stream-power exponent `m` is configurable via `TerrainGenerator::set_m_exp(m)` (must be finite and > 0, otherwise `GenerationError::InvalidMExp`); the default is `DEFAULT_M_EXP = 0.5` in `generator.rs`.
 - `uplift_rate` defaults to 1.0; upstream docs discourage tuning it.
+- **Prominences are a post-step that runs after the coast** (in `generate()`:
+  simulation → `apply_coast` → `apply_prominences`), so "on land" means
+  elevation ≥ 0 *after* the beach is shaped — peaks never appear in the water
+  band, and the bump skips water sites entirely (water stays water). If you
+  change the order, re-check `tests/prominences.rs::prominences_work_alongside_the_coast`.
 - `relaxate_sites` / `add_edge_sites` need a bounding box (set or computed from sites);
   `add_edge_sites` additionally requires sites.
 - The "tests" in `tests/` are **visual smoke tests** — no `assert!` anywhere. Passing

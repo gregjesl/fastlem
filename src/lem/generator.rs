@@ -4,7 +4,9 @@ use thiserror::Error;
 
 use crate::{
     core::{
+        coast::Coast,
         parameters::TopographicalParameters,
+        prominence::Prominence,
         traits::{Model, Site},
         units::{Length, Step},
     },
@@ -25,6 +27,12 @@ pub enum GenerationError {
     ModelNotSet,
     #[error("The stream power exponent `m` must be a finite number greater than zero (got {0})")]
     InvalidMExp(f64),
+    #[error("The coast width must be a finite number in the range [0, 1] (got {0})")]
+    InvalidCoastWidth(f64),
+    #[error("The coast depth must be a finite number in the range [0, 1] (got {0})")]
+    InvalidCoastDepth(f64),
+    #[error("Each prominence must be a finite, positive number (got {0})")]
+    InvalidProminence(f64),
 }
 
 /// Provides methods for generating terrain.
@@ -35,6 +43,8 @@ pub enum GenerationError {
 /// ### Optional properties
 ///  - `max_iteration` is the maximum number of iterations. If not set, the iterations will be repeated until the elevations of all sites are stable.
 ///  - `m_exp` is the exponent `m` of the stream power, used to compute the celerity of water as `erodibility * drainage_area^m`. It must be a finite number greater than zero. If not set, the default value `0.5` is used.
+///  - `coast` controls the water at the edge of the map (see [Coast]). If not set, the map is a pure land map (no water).
+///  - `prominences` are the mountain prominences (distinct peaks) of the terrain (see [Prominence]). If not set (or empty), no peaks are added.
 ///
 #[derive(Clone)]
 pub struct TerrainGenerator<S, M, T>
@@ -46,6 +56,8 @@ where
     parameters: Option<Vec<TopographicalParameters>>,
     max_iteration: Option<Step>,
     m_exp: Option<f64>,
+    coast: Option<Coast>,
+    prominences: Option<Vec<Prominence>>,
     _phantom: PhantomData<(S, T)>,
 }
 
@@ -60,6 +72,8 @@ where
             parameters: None,
             max_iteration: None,
             m_exp: None,
+            coast: None,
+            prominences: None,
             _phantom: PhantomData,
         }
     }
@@ -103,6 +117,44 @@ where
         self
     }
 
+    /// Set the water at the edge of the map.
+    ///
+    /// A coast is a *contiguous* arc of the map's perimeter, whose location
+    /// is randomized (with a fixed seed, so it is reproducible) at generation
+    /// time. `coast.width` is the fraction of the perimeter that is coast
+    /// (`0` is a pure land map, `1` is an island) and `coast.depth` is how
+    /// far the beach (land-water boundary) is from the map edge, as a
+    /// fraction of the map's smallest dimension.
+    ///
+    /// Water is below sea level (elevation `0`), fills the band between the
+    /// map edge and the beach line and slopes down from the beach line
+    /// toward the map edge; outside the band the elevations are left as
+    /// generated. Both `width` and `depth` must be finite numbers in the
+    /// range `[0, 1]` (otherwise [GenerationError::InvalidCoastWidth] /
+    /// [GenerationError::InvalidCoastDepth] is returned by
+    /// [TerrainGenerator::generate]). If not set, the map is a pure land map.
+    pub fn set_coast(mut self, coast: Coast) -> Self {
+        self.coast = Some(coast);
+        self
+    }
+
+    /// Set the mountain prominences (distinct peaks) of the terrain.
+    ///
+    /// Each [Prominence] is placed at a random location **on land** (a site
+    /// with elevation ≥ 0; with a fixed seed, so it is reproducible) and a
+    /// smooth radial bump of its height is added on top of the generated
+    /// elevations, so the summit of each prominence is exactly its
+    /// [Prominence::prominence] value higher than the surrounding base
+    /// terrain. Prominences are placed after the coast is shaped, so they
+    /// never end up in water. Each value must be a finite, positive number
+    /// (otherwise [GenerationError::InvalidProminence] is returned by
+    /// [TerrainGenerator::generate]). If not set (or empty), no peaks are
+    /// added.
+    pub fn set_prominences(mut self, prominences: Vec<Prominence>) -> Self {
+        self.prominences = Some(prominences);
+        self
+    }
+
     /// Generate terrain.
     pub fn generate(self) -> Result<T, GenerationError> {
         let model = {
@@ -136,6 +188,30 @@ where
             Some(m_exp) if m_exp.is_finite() && m_exp > 0.0 => m_exp,
             Some(m_exp) => return Err(GenerationError::InvalidMExp(m_exp)),
             None => DEFAULT_M_EXP,
+        };
+
+        let coast = match self.coast {
+            Some(coast)
+                if coast.width.is_finite() && (0.0..=1.0).contains(&coast.width) =>
+            {
+                if coast.depth.is_finite() && (0.0..=1.0).contains(&coast.depth) {
+                    coast
+                } else {
+                    return Err(GenerationError::InvalidCoastDepth(coast.depth));
+                }
+            }
+            Some(coast) => return Err(GenerationError::InvalidCoastWidth(coast.width)),
+            None => Coast::default(),
+        };
+
+        let prominences = {
+            let prominences = self.prominences.unwrap_or_default();
+            for prominence in &prominences {
+                if !(prominence.prominence.is_finite() && prominence.prominence > 0.0) {
+                    return Err(GenerationError::InvalidProminence(prominence.prominence));
+                }
+            }
+            prominences
         };
 
         let outlets = {
@@ -295,6 +371,16 @@ where
             if !changed {
                 break;
             }
+        }
+
+        // shape the elevations for the coast at the edge of the map
+        // (a no-op for a pure land map)
+        model.apply_coast(&mut elevations, &coast);
+
+        // shape the elevations for the mountain prominences (a no-op if none
+        // are set); after the coast, so the peaks are placed on land
+        if !prominences.is_empty() {
+            model.apply_prominences(&mut elevations, &prominences);
         }
 
         Ok(model.create_terrain_with_outlets(&elevations, &outlets))

@@ -274,6 +274,8 @@ impl TerrainModel2DBuilder {
                 areas,
                 graph,
                 default_outlets,
+                bound_min,
+                bound_max,
             ))
         } else {
             Err(ModelBuilderError::VoronoiError)

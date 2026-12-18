@@ -67,6 +67,53 @@ let terrain_generator = TerrainGenerator::default()
 
 The stream power exponent can also be configured per generator with `TerrainGenerator::set_m_exp(m)`. The celerity of water is computed as `erodibility * drainage_area^m`. `m` must be a finite number greater than zero (otherwise `GenerationError::InvalidMExp` is returned); the default is `0.5`, which reproduces the original behavior.
 
+### Water at the edge of the map
+
+By default the generated map is a pure land map. Water at the edge of the map can be added with `TerrainGenerator::set_coast(coast)`, where `coast` is a [`Coast`](https://docs.rs/fastlem/latest/fastlem/core/coast/struct.Coast.html) with two properties:
+
+ - **width** is the fraction of the map's perimeter that is coast, in the range `[0, 1]`. The coast is a *contiguous* arc of the perimeter, whose location is randomized (with a fixed seed, so it is reproducible). `0` produces a pure land map, `1` makes an island.
+ - **depth** is how far the beach (the land-water boundary) is from the edge of the map, in the range `[0, 1]`, as a fraction of the map's smallest dimension.
+
+Water is below sea level (elevation `0`), fills the band between the map edge and the beach line, and slopes down from the beach line toward the map edge; outside the band the elevations are left as generated. Both values must be finite (otherwise `GenerationError::InvalidCoastWidth` / `GenerationError::InvalidCoastDepth` is returned).
+
+```rust
+let terrain = TerrainGenerator::default()
+    .set_model(model)
+    .set_parameters(
+        (0..num)
+            .map(|_| TopographicalParameters::default().set_erodibility(1.0))
+            .collect::<_>(),
+    )
+    .set_coast(Coast::new(0.5, 0.3)) // a coast covering half the perimeter
+    .generate()
+    .unwrap();
+```
+
+### Mountain prominences
+
+By default the generated terrain has no mountains. Mountains can be added with `TerrainGenerator::set_prominences(prominences)`, where each [`Prominence`](https://docs.rs/fastlem/latest/fastlem/core/prominence/struct.Prominence.html) has one property:
+
+ - **prominence** is the height by which the peak rises above its surroundings (its topographic prominence), as a positive finite number (otherwise `GenerationError::InvalidProminence` is returned).
+
+Each prominence is placed at a random location on land, at a distance from the other peaks (with a fixed seed, so it is reproducible), and is added after the simulation as a smooth hill centered on the chosen site: the summit ends up exactly at the requested prominence above the surrounding terrain, so each peak reads as a distinct summit. Only land is affected: water (elevation below sea level) is left untouched, and the peaks are placed after the coast is shaped, so they rise from the final landmass.
+
+```rust
+let terrain = TerrainGenerator::default()
+    .set_model(model)
+    .set_parameters(
+        (0..num)
+            .map(|_| TopographicalParameters::default().set_erodibility(1.0))
+            .collect::<_>(),
+    )
+    .set_prominences(vec![
+        Prominence::new(12.0),
+        Prominence::new(8.0),
+        Prominence::new(5.0),
+    ])
+    .generate()
+    .unwrap();
+```
+
 ### Generate terrain
 
 ```rust
@@ -170,5 +217,15 @@ MPL-2.0
 |:---:|
 |![Settlement Locations](images/out/settlement_locations.png)|
 |```$ cargo run --example settlement_locations --release```|
+
+|**Coast: No Water** |**Coast: Partial** |**Coast: Island**|
+|:---:|:---:|:---:|
+|![Coast: No Water](images/out/coast/coast_none.png)|![Coast: Partial](images/out/coast/coast_partial.png)|![Coast: Island](images/out/coast/coast_island.png)|
+|```$ cargo run --example coast --release```|||
+
+|**Prominences: Land** |**Prominences: Coast** |**Prominences: Island**|
+|:---:|:---:|:---:|
+|![Prominences: Land](images/out/prominences/prominences_land.png)|![Prominences: Coast](images/out/prominences/prominences_coast.png)|![Prominences: Island](images/out/prominences/prominences_island.png)|
+|```$ cargo run --example prominences --release```|||
 
 
