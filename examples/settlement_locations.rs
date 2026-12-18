@@ -19,6 +19,11 @@
 //!
 //! The generation is fully deterministic (`from_random_sites` uses a fixed internal
 //! seed and the generator re-seeds its RNG), so the printed list is reproducible.
+//!
+//! The two-pass companion of this example is `settlement_plateaus.rs`: it ranks the
+//! same way (the heuristic is duplicated there), resolves the top picks into
+//! `RegionSpec::Disk` regions, and regenerates the same map with a `Plateau` region
+//! effect so the chosen areas are flattened into plateaus.
 
 use fastlem::core::{parameters::TopographicalParameters, traits::Model};
 use fastlem::lem::generator::TerrainGenerator;

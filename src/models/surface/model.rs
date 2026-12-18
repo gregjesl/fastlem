@@ -3,7 +3,7 @@ use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
 
 use crate::core::{
     coast::{Coast, COAST_RNG_SEED},
-    prominence::{Prominence, PROMINENCE_RNG_SEED},
+    prominence::{mountain_bell, Prominence, PROMINENCE_RNG_SEED},
     traits::{Model, Site},
     units::{Area, Elevation, Length},
 };
@@ -214,8 +214,8 @@ impl Model<Site2D, Terrain2D> for TerrainModel2D {
                 let dy = site.y - cy;
                 let d2 = dx * dx + dy * dy;
                 if d2 < radius2 {
-                    let t = (d2.sqrt() / radius) * std::f64::consts::PI;
-                    *elevation += prominence.prominence * 0.5 * (1.0 + t.cos());
+                    let t = d2.sqrt() / radius;
+                    *elevation += prominence.prominence * mountain_bell(t);
                 }
             }
             placed.push(center);

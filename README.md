@@ -114,6 +114,42 @@ let terrain = TerrainGenerator::default()
     .unwrap();
 ```
 
+### Region effects
+
+User-defined, region-targeted behavior can be added with `TerrainGenerator::set_region_effects(region_effects)`, where each entry is a pair of a [`Region`](https://docs.rs/fastlem/latest/fastlem/core/region/struct.Region.html) ("where") and a boxed [`RegionEffect`](https://docs.rs/fastlem/latest/fastlem/core/region_effect/trait.RegionEffect.html) ("what happens there"). An effect has two phases, mirroring the split of the pipeline, and both run in **insertion order** (the effect inserted first runs first):
+
+ - **`prepare(&Region, &mut [TopographicalParameters])`** runs before the simulation, after the parameters have been validated; it can rewrite them (regimes, outlets, noise fields, ...). Default: no-op.
+ - **`apply(&Region, &mut [Elevation], &graph) -> Result<(), RegionEffectError>`** runs after the simulation, after the coast and the prominences have been shaped; it can reshape the final elevations (bumps, flattening, ...). Default: no-op.
+
+Every region is validated against the model before any mutation (indices in range, non-emptiness, connectedness — `GenerationError::InvalidRegion` otherwise); a failing effect surfaces as `GenerationError::RegionEffect`. Overlapping regions are legal: at every site, the effect inserted later runs last and wins. The crate never hands an RNG to an effect — effects are responsible for their own determinism.
+
+The built-in recipes in `fastlem::lem::effects` are documented, tested, deterministic exemplars that define the trait contract by example. Currently:
+
+ - `Mountain { prominence }` — one peak placed **inside the given region** instead of at a seeded-random site: the summit is the deterministic "deepest" site of the region (the land site with the largest graph distance to the region's rim), it ends up exactly `prominence` above the surrounding pre-bump terrain, the bump decays smoothly by graph distance over the region, and water sites are skipped (water stays water). It uses `apply` only.
+ - `Plateau { base }` — flattens the given region into a **plateau**: a uniform, flat area for strategic locations (settlements, bases, farms) without any placement logic — the region is the user's choice. It is the first recipe that uses **both** phases: `prepare` rewrites the region's pre-simulation parameters to a uniform, deterministic regime (`base`, the same `TopographicalParameters` at every site of the region, no noise), and `apply` flattens the region **exactly** to the mean of its pre-apply elevations, clamped at sea level (0.0) — documented behavior, so a plateau never creates new water (a region whose mean is below sea level becomes a flat 0.0 shelf). The flattening blends into the surroundings by graph distance: a smoothstep band of `BLEND_WIDTH_FRACTION` (`0.25`) times the region's graph radius outside the rim, and sites outside the band are skipped, so their elevations stay **bit-identical** to the no-plateau run. The recipe uses no RNG, so it is deterministic by construction.
+
+```rust
+use fastlem::core::region::RegionSpec;
+use fastlem::lem::effects::mountain::Mountain;
+
+// a mountain inside a user-chosen region (a disk around site 42)
+let region = RegionSpec::Disk { center: 42, radius: 30.0 }
+    .resolve(&model)
+    .unwrap();
+let terrain = TerrainGenerator::default()
+    .set_model(model)
+    .set_parameters(
+        (0..num)
+            .map(|_| TopographicalParameters::default().set_erodibility(1.0))
+            .collect::<_>(),
+    )
+    .set_region_effects(vec![(region, Box::new(Mountain::new(12.0)))])
+    .generate()
+    .unwrap();
+```
+
+Note: region effects are boxed trait objects, so `TerrainGenerator` is no longer `Clone` (breaking change, tolerated during `0.1.*`).
+
 ### Generate terrain
 
 ```rust
@@ -235,10 +271,10 @@ MPL-2.0
 |![Advanced Terrain Generation](images/out/terrain_generation_advanced.png)|![Terrain Generation from Given Parameters](images/out/sample_terrain.png)|
 |```$ cargo run --example terrain_generation_advanced --release```|```$ cargo run --example sample_terrain --release```
 
-|**Settlement Locations**|
-|:---:|
-|![Settlement Locations](images/out/settlement_locations.png)|
-|```$ cargo run --example settlement_locations --release```|
+|**Settlement Locations**|**Settlement Plateaus**|
+|:---:|:---:|
+|![Settlement Locations](images/out/settlement_locations.png)|![Settlement Plateaus](images/out/settlement_plateaus/settlement_plateaus_pass2.png)|
+|```$ cargo run --example settlement_locations --release```|```$ cargo run --example settlement_plateaus --release```|
 
 |**Coast: No Water** |**Coast: Partial** |**Coast: Island**|
 |:---:|:---:|:---:|

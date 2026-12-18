@@ -22,6 +22,8 @@ pub enum RegionError {
     InvalidRadius(Length),
     #[error("The blob size must be at least 1 and no greater than the number of sites (got {0})")]
     InvalidSize(usize),
+    #[error("The sites of the region do not form a single connected component of the model graph")]
+    Disconnected,
 }
 
 /// A region of the terrain: a set of node indices into [Model::sites].
@@ -106,6 +108,25 @@ impl Region {
     /// An iterator over the node indices of the region.
     pub fn iter(&self) -> std::slice::Iter<'_, usize> {
         self.sites.iter()
+    }
+
+    /// Validate the region against a model with `num` sites and check that
+    /// it is connected in `graph` (range + non-emptiness + connectedness,
+    /// in that order).
+    ///
+    /// This is the check that
+    /// [crate::lem::generator::TerrainGenerator]
+    /// runs on the regions of every region effect before any mutation.
+    pub fn check(
+        &self,
+        num: usize,
+        graph: &EdgeAttributedUndirectedGraph<Length>,
+    ) -> Result<(), RegionError> {
+        self.validate(num)?;
+        if !self.is_connected(graph) {
+            return Err(RegionError::Disconnected);
+        }
+        Ok(())
     }
 
     /// Validate the region against a model with `num` sites: all indices

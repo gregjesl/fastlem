@@ -7,6 +7,8 @@ use crate::{
         coast::Coast,
         parameters::TopographicalParameters,
         prominence::Prominence,
+        region::{Region, RegionError},
+        region_effect::{RegionEffect, RegionEffectError},
         traits::{Model, Site},
         units::{Length, Step},
     },
@@ -33,6 +35,10 @@ pub enum GenerationError {
     InvalidCoastDepth(f64),
     #[error("Each prominence must be a finite, positive number (got {0})")]
     InvalidProminence(f64),
+    #[error("The region of the region effect {0} is invalid: {1}")]
+    InvalidRegion(usize, #[source] RegionError),
+    #[error("A region effect failed: {0}")]
+    RegionEffect(#[from] RegionEffectError),
 }
 
 /// Provides methods for generating terrain.
@@ -45,8 +51,11 @@ pub enum GenerationError {
 ///  - `m_exp` is the exponent `m` of the stream power, used to compute the celerity of water as `erodibility * drainage_area^m`. It must be a finite number greater than zero. If not set, the default value `0.5` is used.
 ///  - `coast` controls the water at the edge of the map (see [Coast]). If not set, the map is a pure land map (no water).
 ///  - `prominences` are the mountain prominences (distinct peaks) of the terrain (see [Prominence]). If not set (or empty), no peaks are added.
+///  - `region_effects` are the user-defined, region-targeted effects (see [RegionEffect]): pairs of a [Region] and a boxed effect. If not set (or empty), no region effects are applied.
 ///
-#[derive(Clone)]
+/// Note: the generator is not `Clone` (region effects are boxed trait
+/// objects); it is a builder, consumed by [TerrainGenerator::generate].
+///
 pub struct TerrainGenerator<S, M, T>
 where
     S: Site,
@@ -58,6 +67,7 @@ where
     m_exp: Option<f64>,
     coast: Option<Coast>,
     prominences: Option<Vec<Prominence>>,
+    region_effects: Vec<(Region, Box<dyn RegionEffect>)>,
     _phantom: PhantomData<(S, T)>,
 }
 
@@ -74,6 +84,7 @@ where
             m_exp: None,
             coast: None,
             prominences: None,
+            region_effects: Vec::new(),
             _phantom: PhantomData,
         }
     }
@@ -155,8 +166,40 @@ where
         self
     }
 
+    /// Set the user-defined, region-targeted effects of the terrain.
+    ///
+    /// Each entry is a pair of a [Region] ("where") and a boxed
+    /// [RegionEffect] ("what happens there"). The effects run in two
+    /// phases, in **insertion order** (the effect inserted first runs
+    /// first):
+    ///
+    ///  - `RegionEffect::prepare` runs before the simulation, after the
+    ///    topographical parameters have been validated, and may rewrite
+    ///    them (regimes, outlets, noise fields, ...);
+    ///  - `RegionEffect::apply` runs after the simulation, **after the
+    ///    coast and the prominences have been shaped**, and may reshape
+    ///    the final elevations (bumps, flattening, ...).
+    ///
+    /// Every region is validated against the model before any mutation
+    /// (indices in range, non-emptiness, connectedness; see
+    /// [Region::check]), otherwise [GenerationError::InvalidRegion] is
+    /// returned. Overlapping regions are legal: at every site, the effect
+    /// inserted later runs last and wins (it sees the elevations already
+    /// shaped by the earlier effects). A failed effect returns
+    /// [GenerationError::RegionEffect]. If not set (or empty), no region
+    /// effects are applied.
+    ///
+    /// The built-in recipes (deterministic exemplars that define the trait
+    /// contract by example) live in `fastlem::lem::effects`; currently
+    /// [crate::lem::effects::mountain::Mountain] and
+    /// [crate::lem::effects::plateau::Plateau].
+    pub fn set_region_effects(mut self, region_effects: Vec<(Region, Box<dyn RegionEffect>)>) -> Self {
+        self.region_effects = region_effects;
+        self
+    }
+
     /// Generate terrain.
-    pub fn generate(self) -> Result<T, GenerationError> {
+    pub fn generate(mut self) -> Result<T, GenerationError> {
         let model = {
             if let Some(model) = &self.model {
                 model
@@ -173,15 +216,10 @@ where
             model.default_outlets(),
         );
 
-        let parameters = {
-            if let Some(parameters) = &self.parameters {
-                if parameters.len() != num {
-                    return Err(GenerationError::InvalidNumberOfParameters);
-                }
-                parameters
-            } else {
-                return Err(GenerationError::ParametersNotSet);
-            }
+        let mut parameters = match self.parameters.take() {
+            Some(parameters) if parameters.len() == num => parameters,
+            Some(_) => return Err(GenerationError::InvalidNumberOfParameters),
+            None => return Err(GenerationError::ParametersNotSet),
         };
 
         let m_exp = match self.m_exp {
@@ -213,6 +251,19 @@ where
             }
             prominences
         };
+
+        // validate the regions of the region effects before any mutation,
+        // then run their pre-simulation parameter generation (insertion
+        // order, after the user's parameters are validated)
+        let region_effects = self.region_effects;
+        for (index, (region, _)) in region_effects.iter().enumerate() {
+            if let Err(err) = region.check(num, graph) {
+                return Err(GenerationError::InvalidRegion(index, err));
+            }
+        }
+        for (region, effect) in &region_effects {
+            effect.prepare(region, &mut parameters);
+        }
 
         let outlets = {
             let outlets = parameters
@@ -381,6 +432,12 @@ where
         // are set); after the coast, so the peaks are placed on land
         if !prominences.is_empty() {
             model.apply_prominences(&mut elevations, &prominences);
+        }
+
+        // shape the elevations with the user-defined region effects
+        // (insertion order, after the coast and the prominences)
+        for (region, effect) in &region_effects {
+            effect.apply(region, &mut elevations, graph)?;
         }
 
         Ok(model.create_terrain_with_outlets(&elevations, &outlets))
