@@ -1,4 +1,4 @@
-use crate::core::units::{Area, Elevation};
+use crate::core::{region::Region, units::{Area, Elevation}};
 
 /// A lake in the generated terrain: a closed depression whose water cannot flow out.
 ///
@@ -19,4 +19,40 @@ pub struct Lake {
     /// The volume of the lake (the amount of water stored up to the water surface).
     /// The unit is L^3.
     pub volume: f64,
+}
+
+impl Lake {
+    /// The sites of the lake basin as a [`Region`] (duplicate indices are
+    /// dropped). Returns `None` for a lake without sites.
+    pub fn region(&self) -> Option<Region> {
+        Region::new(self.sites.clone()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_lake(sites: Vec<usize>) -> Lake {
+        Lake {
+            bottom: sites.first().copied().unwrap_or(0),
+            sites,
+            spillway: None,
+            water_level: 0.0,
+            area: 0.0,
+            volume: 0.0,
+        }
+    }
+
+    #[test]
+    fn lake_region_dedupes_the_basin_sites() {
+        let lake = test_lake(vec![0, 1, 1, 2, 2, 0, 3]);
+        let region = lake.region().unwrap();
+        assert_eq!(region.sites(), &[0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn lake_without_sites_has_no_region() {
+        assert!(test_lake(vec![]).region().is_none());
+    }
 }

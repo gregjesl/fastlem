@@ -149,6 +149,28 @@ let elevation = terrain.get_elevation(&site);
 
 Note that this method uses natural neighbour interpolation (with the [naturalneighbor](https://crates.io/crates/naturalneighbor) package) to interpolate the specific elevation between sites and takes approximately O(logN).
 
+### Regions
+
+Terrain features can target **regions** — connected sets of sites — instead of raw 2D geometry. A [`Region`](https://docs.rs/fastlem/latest/fastlem/core/region/struct.Region.html) is a model-agnostic set of node indices into the model's sites (with O(1) membership tests); it is the unit of "where" for any feature.
+
+A geometric intent is a `RegionSpec` that is resolved against a concrete model into a `Region` (resolution needs the sites and the graph, so it is model-aware). The provided specs are:
+
+ - **`Disk { center, radius }`** — all sites within `radius` (a length) of the site `center`, restricted to the connected component that contains the center;
+ - **`Random { size }`** — a contiguous blob of `size` sites, grown from a seeded-random start site (fixed seed, so it is reproducible).
+
+Resolved regions are validated with the model graph: indices in range, non-emptiness, connectedness (`Region::is_connected`) and rim existence (`Region::has_rim`, at least one boundary edge to a non-member site). `Terrain2D` exposes the **water region** (`water_region()`, the largest connected set of sites below sea level) and `Lake::region()` the basin of each lake, so downstream code reasons over the same node sets. Edge-length-weighted shortest paths (`core::graph_distance::graph_distance`, Dijkstra from one or many seed sites) are available for feature shaping that needs graph distance instead of Euclidean distance.
+
+```rust
+use fastlem::core::{region::{RegionSpec, Region}, traits::Model};
+
+// a region around site 42 (radius in the same units as the sites)
+let region: Region = RegionSpec::Disk { center: 42, radius: 30.0 }
+    .resolve(&model)
+    .unwrap();
+region.validate(model.num()).unwrap();
+assert!(region.is_connected(model.graph()));
+```
+
 Below is an example of using `get_elevation` to create an image of the generated terrain:
 
 ```rust

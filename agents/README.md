@@ -76,6 +76,10 @@ src/core/                      fundamental types — no simulation logic
   traits.rs                    Site trait + Model<S,T> trait  ← the extension point for new models
   coast.rs                     Coast { width, depth } — edge-water parameters (fractions in [0,1])
   prominence.rs                Prominence { prominence } — the height of one peak above its surroundings
+  region.rs                    Region (connected set of node indices, O(1) contains) + RegionSpec
+                               (Disk / Random) + RegionError — the model-agnostic "where" for features
+  graph_distance.rs            edge-length-weighted shortest paths (Dijkstra): graph_distance,
+                               graph_distances (multi-source) — graph counterpart of Euclidean distance
 src/lem/                       the simulation ("LEM" = Landscape Evolution Model)
   generator.rs                 TerrainGenerator (set_model/set_parameters/set_coast/set_m_exp/set_prominences)
                                + the full iteration loop (heart of the library)
@@ -129,9 +133,12 @@ agents/                        notes for agents
 | `TerrainModel2D` | `models::surface::model` | `new()` is `pub(crate)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()`; plus `bound_min()` / `bound_max()` (the sites' bounding box) |
 | `Coast { width, depth }` | `core::coast` | Edge-water parameters: `width` = fraction of the perimeter that is coast (0 = pure land, 1 = island), `depth` = beach distance from the edge as a fraction of the smallest map dimension. Both must be finite and in `[0, 1]`. `Default` = no coast; `Coast::new(width, depth)` |
 | `Prominence` | `core::prominence` | One mountain peak: `prominence` = its height above the surrounding terrain (topographic prominence). Must be a finite, positive number; `Prominence::new(h)` |
+| `Region` | `core::region` | A model-agnostic set of node indices into `Model::sites()` (sorted, deduplicated, O(1) `contains`). `new(sites)` (dedupes, rejects empty), `from_mask`, `sites()`, `len()`, `contains(i)`, `validate(num)` (range + non-empty), `is_connected(graph)`, `has_rim(graph)` (≥ 1 boundary edge to a non-member), `complement(num)` |
+| `RegionSpec` | `core::region` | Geometric intent resolved against any `M: Model<S, T>` into `Result<Region, RegionError>`: `Disk { center, radius }` (sites within `radius`, restricted to the center's connected component) and `Random { size }` (seeded contiguous blob, `REGION_RNG_SEED`). `resolve(model)` |
+| `graph_distance` | `core::graph_distance` | `graph_distance(graph, seed)` / `graph_distances(graph, seeds)` — edge-length-weighted Dijkstra; one `Vec<Length>` per query, `f64::INFINITY` for unreachable sites |
 | `TopographicalParameters` | `core::parameters` | `Default`: elevation 0, erodibility 1, uplift 1, not outlet, no max_slope. Builder-style `set_*`. Implements `Lerpable` (spatial interpolation of parameters) |
 | `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `set_coast(Coast)` (edge water; default = none), `set_prominences(Vec<Prominence>)` (mountain peaks; default = none), `generate()` → `Result<Terrain2D, GenerationError>` |
-| `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>` |
+| `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>`, `graph()`, `water_region() -> Option<Region>` (largest connected component of sites below sea level) |
 | `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T`, `create_terrain_with_outlets(&[Elevation], &[usize])`, `apply_coast(&mut [Elevation], &Coast)` and `apply_prominences(&mut [Elevation], &[Prominence])` (both default no-ops; the 2D model shapes the edge water and the peaks) |
 | Unit aliases | `core::units` | `Length`, `Elevation`, `UpliftRate`, `Erodibility`, `Area`, `Slope` are all `f64`; `Step = u32` |
 
@@ -172,6 +179,7 @@ only, not in the library.
 | Change basin iteration | `src/lem/drainage_basin.rs` |
 | Coast / edge water (coast arc, water band, blending) | `src/core/coast.rs`, `Model::apply_coast` impl + `perimeter_arc_segments` in `src/models/surface/model.rs`, `set_coast` in `src/lem/generator.rs`, `tests/coast.rs` |
 | Mountains / prominences (peak placement, bump shape) | `src/core/prominence.rs`, `Model::apply_prominences` impl in `src/models/surface/model.rs`, `set_prominences` + `InvalidProminence` in `src/lem/generator.rs`, `tests/prominences.rs` |
+| Regions (spec resolution, validation, graph distance) | `src/core/region.rs`, `src/core/graph_distance.rs`, `Terrain2D::water_region` in `src/models/surface/terrain.rs`, `Lake::region` in `src/models/surface/lake.rs` |
 | Add a new model type (e.g. 3D surface) | new `src/models/<dim>/`; implement `Site` + `Model<S, T>` from `src/core/traits.rs`; follow `src/models/surface/` as template |
 | Change model construction (Voronoi, areas, graph, default outlets) | `src/models/surface/builder.rs` |
 | Change elevation interpolation / queries | `src/models/surface/interpolator.rs`, `terrain.rs` |
@@ -217,7 +225,8 @@ Always run examples/tests with `--release`; debug builds are slow for 30k–100k
 - **Determinism**: RNGs are intentionally seeded with fixed values
   (`StdRng::from_seed([0u8; 32])` in the builder, `seed_from_u64(0)` in the
   generator, `seed_from_u64(COAST_RNG_SEED)` for the coast location,
-  `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations) so output is
+  `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations,
+  `seed_from_u64(REGION_RNG_SEED)` for `RegionSpec::Random` blobs) so output is
   reproducible. Keep it that way — don't introduce unseeded randomness.
 - Keep `cargo check --all-targets` clean. Known baseline warnings and their fix
 tasks live in `agents/kanban/backlog/` (deprecated `std::f64::*` constants,
