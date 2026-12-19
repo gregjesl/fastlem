@@ -286,4 +286,9 @@ MPL-2.0
 |![Prominences: Land](images/out/prominences/prominences_land.png)|![Prominences: Coast](images/out/prominences/prominences_coast.png)|![Prominences: Island](images/out/prominences/prominences_island.png)|
 |```$ cargo run --example prominences --release```|||
 
+|**Biome Detection: Base Map**|**Biome Detection: Overlay**|
+|:---:|:---:|
+|![Advanced Terrain Generation](images/out/terrain_generation_advanced.png)|![Biome Detection Overlay](images/out/biomes/biomes.png)|
+|```$ cargo run --example terrain_generation_advanced --release```|```$ cargo run --example biomes --release```|
+
 

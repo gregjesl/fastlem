@@ -126,6 +126,15 @@ examples/                      runnable demos, each renders image.png into the C
                                the Plateau effect; asserts determinism, bit-identical outside
                                the blend band, max relief and no new water (10k sites)
                                → images/out/settlement_plateaus/
+  biomes.rs                    probe (example-only, no core changes): reproduces the
+                               `terrain_generation_advanced` map, then — post-hoc on the
+                               generated `Terrain2D` — classifies sites into biomes by
+                               elevation, samples ~100 sites (>=1 per present biome),
+                               builds a Voronoi diagram over them (`voronoice`) and merges
+                               adjacent same-biome cells, and renders a hillshaded base map
+                               + biome tint + crisp region outlines (100×100 domain, ~80k
+                               sites)
+                               → images/out/biomes/biomes.png
 tests/                         visual smoke tests (render image.png; no assertions), plus
                                assertion suites for the coast, the prominences and the region effects
   coast.rs                     integration tests WITH real assertions (width 0 → pure land and
@@ -216,6 +225,7 @@ only, not in the library.
 | Mountains / prominences (peak placement, bump shape) | `src/core/prominence.rs`, `Model::apply_prominences` impl in `src/models/surface/model.rs`, `set_prominences` + `InvalidProminence` in `src/lem/generator.rs`, `tests/prominences.rs` |
 | Regions (spec resolution, validation, graph distance) | `src/core/region.rs`, `src/core/graph_distance.rs`, `Terrain2D::water_region` in `src/models/surface/terrain.rs` |
 | Region effects (trait contract, validation, recipes) | `src/core/region_effect.rs`, `set_region_effects` + `InvalidRegion`/`RegionEffect` error variants in `src/lem/generator.rs`, `src/lem/effects/mountain.rs`, `src/lem/effects/plateau.rs`, `tests/region_effects.rs` |
+| Biome / terrain-class detection (post-hoc on a generated `Terrain2D`) | `examples/biomes.rs` (the probe: elevation thresholds, seeded sampling, `voronoice` diagram + same-biome cell merge, overlay render), `src/core/region.rs` (candidate `Region` output type), `Terrain2D::water_region` in `src/models/surface/terrain.rs` |
 | Add a new model type (e.g. 3D surface) | new `src/models/<dim>/`; implement `Site` + `Model<S, T>` from `src/core/traits.rs`; follow `src/models/surface/` as template |
 | Change model construction (Voronoi, areas, graph, default outlets) | `src/models/surface/builder.rs` |
 | Change elevation interpolation / queries | `src/models/surface/interpolator.rs`, `terrain.rs` |
