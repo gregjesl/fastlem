@@ -113,8 +113,17 @@ examples/                      runnable demos, each renders image.png into the C
   landscape_evolution.rs       minimal end-to-end (30k sites) — read this first
   terrain_generation.rs        100k sites + Perlin-noise erodibility/outlets + edge sites
   sample_terrain.rs            parameters interpolated from seed nodes in data/sample.json
-  terrain_generation_advanced.rs  showcase: noise-warped faults/reefs, plate vs. continent
-                               outlets (~410 lines)
+  common/                        shared code for the examples (pulled in via
+                               `#[path = "common/mod.rs"] mod common;`): advanced.rs
+                               holds the canonical base map (domain constants,
+                               `generate_advanced_map()`, fault/reef warp,
+                               `determine_outlets`, `octaved_perlin`) and rendering.rs
+                               the hillshaded rendering (climate-mixed colormap,
+                               `Hillshade`, color math). All examples build off
+                               this map so their outputs compare apples to apples
+  terrain_generation_advanced.rs  showcase: renders the shared base map (see
+                               common/) — hillshading + climate-mixed colormap
+                               (~60 lines)
   data/sample.json             seed nodes: {x, y, erodibility, is_outlet}
   coast.rs                     no water / partial coast / island (30k sites) → images/out/coast/
   prominences.rs               mountains on land / along a coast / on an island (30k sites)
@@ -126,9 +135,9 @@ examples/                      runnable demos, each renders image.png into the C
                                the Plateau effect; asserts determinism, bit-identical outside
                                the blend band, max relief and no new water (10k sites)
                                → images/out/settlement_plateaus/
-  biomes.rs                    probe (example-only, no core changes): reproduces the
-                               `terrain_generation_advanced` map, then — post-hoc on the
-                               generated `Terrain2D` — classifies sites into biomes by
+  biomes.rs                    probe (example-only, no core changes): builds the
+                               shared base map (`common::advanced`), then — post-hoc on
+                               the generated `Terrain2D` — classifies sites into biomes by
                                elevation, samples ~100 sites (>=1 per present biome),
                                builds a Voronoi diagram over them (`voronoice`) and merges
                                adjacent same-biome cells, and renders a hillshaded base map
