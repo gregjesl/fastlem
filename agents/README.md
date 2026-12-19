@@ -174,7 +174,7 @@ agents/                        notes for agents
 | `TopographicalParameters` | `core::parameters` | `Default`: elevation 0, erodibility 1, uplift 1, not outlet, no max_slope. Builder-style `set_*`. Implements `Lerpable` (spatial interpolation of parameters) |
 | `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `set_coast(Coast)` (edge water; default = none), `set_prominences(Vec<Prominence>)` (mountain peaks; default = none), `set_region_effects(Vec<(Region, Box<dyn RegionEffect>)>)` (region-targeted effects; default = none), `generate()` → `Result<Terrain2D, GenerationError>`. **Not `Clone`** (region effects are boxed trait objects) |
 | `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>`, `graph()`, `water_region() -> Option<Region>` (largest connected component of sites below sea level) |
-| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T`, `create_terrain_with_outlets(&[Elevation], &[usize])`, `apply_coast(&mut [Elevation], &Coast)` and `apply_prominences(&mut [Elevation], &[Prominence])` (both default no-ops; the 2D model shapes the edge water and the peaks) |
+| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T`, `apply_coast(&mut [Elevation], &Coast)` and `apply_prominences(&mut [Elevation], &[Prominence])` (both default no-ops; the 2D model shapes the edge water and the peaks) |
 | Unit aliases | `core::units` | `Length`, `Elevation`, `UpliftRate`, `Erodibility`, `Area`, `Slope` are all `f64`; `Step = u32` |
 
 ### Minimal usage (also in the root README)
@@ -214,7 +214,7 @@ only, not in the library.
 | Change basin iteration | `src/lem/drainage_basin.rs` |
 | Coast / edge water (coast arc, water band, blending) | `src/core/coast.rs`, `Model::apply_coast` impl + `perimeter_arc_segments` in `src/models/surface/model.rs`, `set_coast` in `src/lem/generator.rs`, `tests/coast.rs` |
 | Mountains / prominences (peak placement, bump shape) | `src/core/prominence.rs`, `Model::apply_prominences` impl in `src/models/surface/model.rs`, `set_prominences` + `InvalidProminence` in `src/lem/generator.rs`, `tests/prominences.rs` |
-| Regions (spec resolution, validation, graph distance) | `src/core/region.rs`, `src/core/graph_distance.rs`, `Terrain2D::water_region` in `src/models/surface/terrain.rs`, `Lake::region` in `src/models/surface/lake.rs` |
+| Regions (spec resolution, validation, graph distance) | `src/core/region.rs`, `src/core/graph_distance.rs`, `Terrain2D::water_region` in `src/models/surface/terrain.rs` |
 | Region effects (trait contract, validation, recipes) | `src/core/region_effect.rs`, `set_region_effects` + `InvalidRegion`/`RegionEffect` error variants in `src/lem/generator.rs`, `src/lem/effects/mountain.rs`, `src/lem/effects/plateau.rs`, `tests/region_effects.rs` |
 | Add a new model type (e.g. 3D surface) | new `src/models/<dim>/`; implement `Site` + `Model<S, T>` from `src/core/traits.rs`; follow `src/models/surface/` as template |
 | Change model construction (Voronoi, areas, graph, default outlets) | `src/models/surface/builder.rs` |
@@ -249,6 +249,19 @@ Verified with Rust **1.100.1** (2026):
 | `cargo doc --open` | local rustdocs (or see docs.rs) |
 
 Always run examples/tests with `--release`; debug builds are slow for 30k–100k sites.
+
+### Reference image hashes (deterministic-output acceptance criteria)
+
+These two examples render a deterministic `image.png` (from the repo root) and
+print its SHA-256. The hash must match the committed reference in `images/out/`:
+
+| Example | Reference image | SHA-256 |
+|---|---|---|
+| `cargo run --example terrain_generation --release` | `images/out/terrain_generation.png` | `7ce630816c9c6a15060e6f80fc43af461d2f7ce3232d75a4176180be1dd2ab78` |
+| `cargo run --example terrain_generation_advanced --release` | `images/out/terrain_generation_advanced.png` | `7fc9914a53554ea4620d0690ce7ee2d0f95e0252c4ef1d7e95f43df071a0cdb9` |
+
+The hashes were re-recorded on 2026-12-19 when the lake-removal regression
+(`ad18360`) was reverted and the reference images regenerated.
 
 ## 7. Conventions
 

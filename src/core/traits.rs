@@ -17,14 +17,6 @@ pub trait Model<S: Site, T> {
     fn default_outlets(&self) -> &[usize];
     fn graph(&self) -> &EdgeAttributedUndirectedGraph<Length>;
     fn create_terrain_from_result(&self, elevation: &[Elevation]) -> T;
-    /// Create a terrain from the result elevations and the outlets that were
-    /// actually used during the generation.
-    ///
-    /// The default implementation ignores the outlets and delegates to
-    /// [Model::create_terrain_from_result].
-    fn create_terrain_with_outlets(&self, elevation: &[Elevation], _outlets: &[usize]) -> T {
-        self.create_terrain_from_result(elevation)
-    }
 
     /// Shape the elevations for the coast at the edge of the map.
     ///

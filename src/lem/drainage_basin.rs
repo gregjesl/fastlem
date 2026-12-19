@@ -40,11 +40,6 @@ impl DrainageBasin {
         self.traversal.iter().for_each(|i| f(*i));
     }
 
-    /// The number of sites in the drainage basin (including the outlet).
-    pub(crate) fn traversal_len(&self) -> usize {
-        self.traversal.len()
-    }
-
     /// Iterates over the sites in the drainage basin from the top of the stream to the downstream.
     pub fn for_each_downstream(&self, mut f: impl FnMut(usize)) {
         self.traversal.iter().rev().for_each(|i| f(*i));

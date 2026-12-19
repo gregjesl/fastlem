@@ -80,22 +80,11 @@ impl Model<Site2D, Terrain2D> for TerrainModel2D {
     }
 
     fn create_terrain_from_result(&self, elevations: &[Elevation]) -> Terrain2D {
-        self.create_terrain_with_outlets(elevations, &self.default_outlets)
-    }
-
-    fn create_terrain_with_outlets(
-        &self,
-        elevations: &[Elevation],
-        outlets: &[usize],
-    ) -> Terrain2D {
         Terrain2D::new(
             self.sites.clone(),
             elevations.to_vec(),
             TerrainInterpolator2D::new(&self.sites),
-            self.areas.clone(),
             self.graph.clone(),
-            self.default_outlets.clone(),
-            outlets.to_vec(),
         )
     }
 

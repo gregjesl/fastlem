@@ -194,7 +194,7 @@ A geometric intent is a `RegionSpec` that is resolved against a concrete model i
  - **`Disk { center, radius }`** — all sites within `radius` (a length) of the site `center`, restricted to the connected component that contains the center;
  - **`Random { size }`** — a contiguous blob of `size` sites, grown from a seeded-random start site (fixed seed, so it is reproducible).
 
-Resolved regions are validated with the model graph: indices in range, non-emptiness, connectedness (`Region::is_connected`) and rim existence (`Region::has_rim`, at least one boundary edge to a non-member site). `Terrain2D` exposes the **water region** (`water_region()`, the largest connected set of sites below sea level) and `Lake::region()` the basin of each lake, so downstream code reasons over the same node sets. Edge-length-weighted shortest paths (`core::graph_distance::graph_distance`, Dijkstra from one or many seed sites) are available for feature shaping that needs graph distance instead of Euclidean distance.
+Resolved regions are validated with the model graph: indices in range, non-emptiness, connectedness (`Region::is_connected`) and rim existence (`Region::has_rim`, at least one boundary edge to a non-member site). `Terrain2D` exposes the **water region** (`water_region()`, the largest connected set of sites below sea level), so downstream code reasons over the same node sets. Edge-length-weighted shortest paths (`core::graph_distance::graph_distance`, Dijkstra from one or many seed sites) are available for feature shaping that needs graph distance instead of Euclidean distance.
 
 ```rust
 use fastlem::core::{region::{RegionSpec, Region}, traits::Model};

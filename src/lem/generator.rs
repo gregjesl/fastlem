@@ -351,73 +351,6 @@ where
                 });
             });
 
-            // calculate elevations for each lake basin
-            // a lake is kept as a closed depression: the bottom stays at its base
-            // elevation (it is a virtual outlet of the basin) and the floor rises from
-            // the bottom as base elevation + uplift * response time.
-            stream_tree.lakes.iter().for_each(|lake| {
-                // construct the drainage basin of the lake (from the bottom)
-                let drainage_basin = DrainageBasin::construct(lake.bottom, &stream_tree, graph);
-
-                // calculate drainage areas within the lake basin
-                drainage_basin.for_each_downstream(|i| {
-                    let j = stream_tree.next[i];
-                    if j != i {
-                        drainage_areas[j] += drainage_areas[i];
-                    }
-                });
-
-                // calculate response times from the bottom
-                drainage_basin.for_each_upstream(|i| {
-                    if i == lake.bottom {
-                        response_times[i] = 0.0;
-                    } else {
-                        let j = stream_tree.next[i];
-                        let distance: Length = {
-                            let (ok, edge) = graph.has_edge(i, j);
-                            if ok {
-                                edge
-                            } else {
-                                1.0
-                            }
-                        };
-                        let celerity = parameters[i].erodibility * drainage_areas[i].powf(m_exp);
-                        response_times[i] = response_times[j] + 1.0 / celerity * distance;
-                    }
-                });
-
-                // calculate elevations: the floor rises from the bottom (which stays at its base elevation)
-                drainage_basin.for_each_upstream(|i| {
-                    let mut new_elevation =
-                        parameters[i].base_elevation + parameters[i].uplift_rate * response_times[i];
-
-                    // check if the slope is too steep
-                    // if max_slope_func is not set, the slope is not checked
-                    // the bottom of the lake is a self-loop, so the slope is not checked there
-                    if i != lake.bottom {
-                        if let Some(max_slope) = parameters[i].max_slope {
-                            let j = stream_tree.next[i];
-                            let distance: Length = {
-                                let (ok, edge) = graph.has_edge(i, j);
-                                if ok {
-                                    edge
-                                } else {
-                                    1.0
-                                }
-                            };
-                            let max_slope = max_slope.tan();
-                            let slope = (new_elevation - elevations[j]) / distance;
-                            if slope > max_slope {
-                                new_elevation = elevations[j] + max_slope * distance;
-                            }
-                        }
-                    }
-
-                    changed |= new_elevation != elevations[i];
-                    elevations[i] = new_elevation;
-                });
-            });
-
             // if the elevations of all sites are stable, break
             if !changed {
                 break;
@@ -440,7 +373,7 @@ where
             effect.apply(region, &mut elevations, graph)?;
         }
 
-        Ok(model.create_terrain_with_outlets(&elevations, &outlets))
+        Ok(model.create_terrain_from_result(&elevations))
     }
 }
 

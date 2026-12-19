@@ -2,6 +2,7 @@ use fastlem::core::{parameters::TopographicalParameters, traits::Model};
 use fastlem::lem::generator::TerrainGenerator;
 use fastlem::models::surface::{builder::TerrainModel2DBuilder, sites::Site2D};
 use noise::{NoiseFn, Perlin};
+use sha2::{Digest, Sha256};
 use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
 
 extern crate fastlem;
@@ -315,6 +316,10 @@ fn main() {
     }
 
     image_buf.save("image.png").unwrap();
+
+    let bytes = std::fs::read("image.png").unwrap();
+    let digest = Sha256::digest(&bytes);
+    println!("image.png SHA-256: {}", digest.iter().map(|b| format!("{:02x}", b)).collect::<String>());
 }
 
 fn octaved_perlin(
