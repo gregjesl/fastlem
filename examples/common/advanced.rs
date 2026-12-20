@@ -11,7 +11,7 @@ use fastlem::core::parameters::TopographicalParameters;
 use fastlem::core::traits::Model;
 use fastlem::lem::generator::TerrainGenerator;
 use fastlem::models::surface::{
-    builder::TerrainModel2DBuilder, sites::Site2D, terrain::Terrain2D,
+    builder::TerrainModel2DBuilder, model::TerrainModel2D, sites::Site2D, terrain::Terrain2D,
 };
 use noise::{NoiseFn, Perlin};
 use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
@@ -47,26 +47,60 @@ pub fn perlin() -> Perlin {
 /// sites), distributes the topographical parameters (fault/reef-warped
 /// noise, plate-vs-continent outlets, noise erodibility) and runs the
 /// landscape evolution simulation. This is the map all examples should
-/// build off of.
+/// build off of. It is the composition of [`build_advanced_model`],
+/// [`advanced_parameters`] and a plain `TerrainGenerator` run.
 ///
 /// Prints the same progress messages as the original example
 /// ("creating a model...", "distributing params...", "generating...").
 pub fn generate_advanced_map() -> Terrain2D {
-    let num =
-        ((BOUND_MAX.x - BOUND_MIN.x) * (BOUND_MAX.y - BOUND_MIN.y) * NUM_PER_SQUARE) as usize;
+    let model = build_advanced_model();
+    let parameters = advanced_parameters(&model);
 
+    println!("generating...");
+
+    TerrainGenerator::default()
+        .set_model(model)
+        .set_parameters(parameters)
+        .generate()
+        .unwrap()
+}
+
+/// The number of *interior* (non-edge) random sites of the base map.
+fn num_random_sites() -> usize {
+    ((BOUND_MAX.x - BOUND_MIN.x) * (BOUND_MAX.y - BOUND_MIN.y) * NUM_PER_SQUARE) as usize
+}
+
+/// Build the site model of the canonical base map: random sites (fixed
+/// internal seed) + one Lloyd relaxation + edge sites. This is the model
+/// [`generate_advanced_map`] simulates, exposed separately so that a
+/// caller can regenerate the *same* map with extra region effects (the
+/// model is `Clone`, so several simulations of it share the exact same
+/// sites and graph).
+///
+/// Prints "creating a model...".
+pub fn build_advanced_model() -> TerrainModel2D {
     println!("creating a model...");
 
-    let model = TerrainModel2DBuilder::from_random_sites(num, BOUND_MIN, BOUND_MAX)
+    TerrainModel2DBuilder::from_random_sites(num_random_sites(), BOUND_MIN, BOUND_MAX)
         .relaxate_sites(1)
         .unwrap()
         .add_edge_sites(None, None)
         .unwrap()
         .build()
-        .unwrap();
+        .unwrap()
+}
 
+/// The topographical parameters of the canonical base map for `model`
+/// (which must be the one from [`build_advanced_model`]): fault/reef-warped
+/// Perlin erodibility and the plate-vs-continent outlet mask (the edge-site
+/// flood fill of [`determine_outlets`]). One parameter per site, 1:1 with
+/// `model.sites()`.
+///
+/// Prints "distributing params...".
+pub fn advanced_parameters(model: &TerrainModel2D) -> Vec<TopographicalParameters> {
     println!("distributing params...");
 
+    let num = num_random_sites();
     let perlin = perlin();
     let sites = model.sites().to_vec();
 
@@ -117,9 +151,7 @@ pub fn generate_advanced_map() -> Terrain2D {
 
     let is_outlet = determine_outlets(&sites, base_is_outlet, start_index, graph).unwrap();
 
-    println!("generating...");
-
-    let parameters = sites
+    sites
         .iter()
         .enumerate()
         .map(|(i, site)| {
@@ -140,13 +172,7 @@ pub fn generate_advanced_map() -> Terrain2D {
                 .set_erodibility(noise_erodibility)
                 .set_is_outlet(is_outlet[i])
         })
-        .collect::<Vec<TopographicalParameters>>();
-
-    TerrainGenerator::default()
-        .set_model(model)
-        .set_parameters(parameters)
-        .generate()
-        .unwrap()
+        .collect::<Vec<TopographicalParameters>>()
 }
 
 /// The "fault" displacement at `site` (world units, up to `max_fault_radius`):

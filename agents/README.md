@@ -108,7 +108,7 @@ src/models/                    implementations of the Model trait
     terrain.rs                 Terrain2D (new() is pub(crate); sites(), elevations(), get_elevation())
     interpolator.rs            PRIVATE mod: natural-neighbor wrapper
 examples/                      runnable demos, each renders image.png into the CWD
-                               (coast.rs, prominences.rs and settlement_plateaus.rs write
+                               (coast.rs, prominences.rs and settlements.rs write
                                images/out/<name>/*.png instead)
   landscape_evolution.rs       minimal end-to-end (30k sites) — read this first
   terrain_generation.rs        100k sites + Perlin-noise erodibility/outlets + edge sites
@@ -116,11 +116,14 @@ examples/                      runnable demos, each renders image.png into the C
   common/                        shared code for the examples (pulled in via
                                `#[path = "common/mod.rs"] mod common;`): advanced.rs
                                holds the canonical base map (domain constants,
-                               `generate_advanced_map()`, fault/reef warp,
-                               `determine_outlets`, `octaved_perlin`) and rendering.rs
-                               the hillshaded rendering (climate-mixed colormap,
-                               `Hillshade`, color math). All examples build off
-                               this map so their outputs compare apples to apples
+                               `build_advanced_model()` + `advanced_parameters()` —
+                               the model and parameters of the map — and
+                               `generate_advanced_map()`, their composition; fault/
+                               reef warp, `determine_outlets`, `octaved_perlin`)
+                               and rendering.rs the hillshaded rendering
+                               (climate-mixed colormap, `Hillshade`, color
+                               math). All examples build off this map so their
+                               outputs compare apples to apples
   terrain_generation_advanced.rs  showcase: renders the shared base map (see
                                common/) — hillshading + climate-mixed colormap
                                (~60 lines)
@@ -128,13 +131,19 @@ examples/                      runnable demos, each renders image.png into the C
   coast.rs                     no water / partial coast / island (30k sites) → images/out/coast/
   prominences.rs               mountains on land / along a coast / on an island (30k sites)
                                → images/out/prominences/
-  settlement_locations.rs      strategic settlement candidates: flatness / elevation /
-                               water heuristic, ranked and marked on a rendered map (10k sites)
-  settlement_plateaus.rs       two-pass companion of settlement_locations: rank → resolve
-                               disjoint RegionSpec::Disk around the top picks → regenerate with
-                               the Plateau effect; asserts determinism, bit-identical outside
-                               the blend band, max relief and no new water (10k sites)
-                               → images/out/settlement_plateaus/
+  settlements.rs               two-pass settlement demo on the
+                               shared base map (common::advanced): pass 1 ranks candidates
+                               (flatness / elevation moderation / water heuristic, land
+                               only) and picks 8–10 of a 300-candidate
+                               pool with a geographic-diversity weight
+                               into disjoint RegionSpec::Disk regions
+                               (7.2× site spacing); pass 2
+                               flattens them with the Plateau effect's
+                               apply phase (run on a copy of the pass-1 elevations);
+                               asserts determinism, bit-identity with
+                               generate_advanced_map(), bit-identical outside the blend
+                               band, max relief and no new water →
+                               images/out/settlements/settlements_pass{1,2}.png
   biomes.rs                    probe (example-only, no core changes): builds the
                                shared base map (`common::advanced`), then — post-hoc on
                                the generated `Terrain2D` — classifies sites into biomes by
@@ -166,7 +175,7 @@ tests/                         visual smoke tests (render image.png; no assertio
                                order, invalid regions rejected through the shared machinery)
   voronoi_visualizer/          shared helper module — each test does `mod voronoi_visualizer;`
 images/out/                    PNGs referenced by the root README (coast/*.png,
-                               prominences/*.png and settlement_plateaus/*.png for those demos)
+                               prominences/*.png and settlements/*.png for those demos)
 agents/                        notes for agents
   README.md                    this file
   kanban/                      task board: backlog/ → todo/ → in-progress/ → review/ → completed/

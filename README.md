@@ -271,10 +271,10 @@ MPL-2.0
 |![Advanced Terrain Generation](images/out/terrain_generation_advanced.png)|![Terrain Generation from Given Parameters](images/out/sample_terrain.png)|
 |```$ cargo run --example terrain_generation_advanced --release```|```$ cargo run --example sample_terrain --release```
 
-|**Settlement Locations**|**Settlement Plateaus**|
+|**Settlements: Placement (pass 1)**|**Settlements: After pass 2**|
 |:---:|:---:|
-|![Settlement Locations](images/out/settlement_locations.png)|![Settlement Plateaus](images/out/settlement_plateaus/settlement_plateaus_pass2.png)|
-|```$ cargo run --example settlement_locations --release```|```$ cargo run --example settlement_plateaus --release```|
+|![Settlements: Placement](images/out/settlements/settlements_pass1.png)|![Settlements: After pass 2](images/out/settlements/settlements_pass2.png)|
+|```$ cargo run --example settlements --release```|```$ cargo run --example settlements --release```
 
 |**Coast: No Water** |**Coast: Partial** |**Coast: Island**|
 |:---:|:---:|:---:|
