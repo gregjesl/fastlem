@@ -142,7 +142,18 @@ examples/                      runnable demos, each renders image.png into the C
                                apply phase (run on a copy of the pass-1 elevations);
                                asserts determinism, bit-identity with
                                generate_advanced_map(), bit-identical outside the blend
-                               band, max relief and no new water →
+                               band, max relief and no new water; then connects the
+                               settlement centers into a road network — a minimum
+                               spanning tree (Prim) whose edge weights are the
+                               turn/elevation/water-aware shortest road costs
+                               (state-aware Dijkstra over directed hops on the
+                               terrain graph; `ROAD_TURN_WEIGHT`,
+                               `ROAD_ELEVATION_WEIGHT`, `ROAD_WATER_WEIGHT`
+                               constants, water charged below `WATER_LEVEL`),
+                               augmented with the cheapest extra links until every
+                               settlement has at least two direct neighbors (roads
+                               passing through a settlement are split there) —
+                               rendered in white on the pass-2 image →
                                images/out/settlements/settlements_pass{1,2}.png
   biomes.rs                    probe (example-only, no core changes): builds the
                                shared base map (`common::advanced`), then — post-hoc on

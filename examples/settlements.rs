@@ -27,6 +27,20 @@
 //!    post-simulation `apply` step the generator performs, run directly on
 //!    a copy of the pass-1 elevations (see the pass-2 comment for why the
 //!    full `prepare` → simulate → `apply` pipeline is not used here).
+//! 3. **Roads** — connect the settlement centers into a network: a
+//!    **minimum spanning tree** (Prim's algorithm) over the complete
+//!    settlement graph, augmented with the cheapest extra links until
+//!    **every settlement is directly connected to at least two others**
+//!    (a road that passes through a third settlement is split into two
+//!    links, so pass-through never "counts" as a connection). Each link
+//!    is the shortest road on the Delaunay terrain graph under the cost
+//!    model — per-hop cost = edge length + `ROAD_TURN_WEIGHT` × turn cost
+//!    + `ROAD_ELEVATION_WEIGHT` × |Δelevation| + `ROAD_WATER_WEIGHT` ×
+//!    depth below `WATER_LEVEL` (the colormap's blue band — a high cost
+//!    that allows river fords but avoids large water regions), found by a
+//!    state-aware Dijkstra over directed hops (a full Steiner tree is out
+//!    of scope for an example). Drawn in white on the pass-2 image, under
+//!    the gold settlement markers.
 //!
 //! The example checks its own contract with `assert!`:
 //! - in-process determinism (the pass-1 terrain is generated twice);
@@ -36,14 +50,19 @@
 //! - max relief (max − min) inside each plateau below a documented
 //!   threshold (`RELIEF_THRESHOLD`, actually 0.0 — the top is exactly flat);
 //! - no new water (a negative pass-2 elevation must have been negative in
-//!   pass 1).
+//!   pass 1);
+//! - roads: the MST spans every settlement, the augmented network gives
+//!   every settlement at least two direct neighbors, every road connects
+//!   its two centers without passing through a third settlement, every hop
+//!   of every road is a graph edge, and zero turn/elevation/water weights
+//!   reproduce the plain edge-length shortest paths (`graph_distance`).
 //!
 //! Both passes are rendered to `images/out/settlements/`: the pass-1 map
 //! shows where the settlements are going to be placed (disks outlined in
 //! gold, centers marked), and the pass-2 map shows the map after the
 //! plateaus are applied.
 
-use fastlem::core::graph_distance::graph_distances;
+use fastlem::core::graph_distance::{graph_distance, graph_distances};
 use fastlem::core::parameters::TopographicalParameters;
 use fastlem::core::region::RegionSpec;
 use fastlem::core::region_effect::RegionEffect;
@@ -52,7 +71,20 @@ use fastlem::lem::effects::plateau::{Plateau, BLEND_WIDTH_FRACTION};
 use fastlem::lem::generator::TerrainGenerator;
 use fastlem::models::surface::sites::Site2D;
 use fastlem::models::surface::terrain::Terrain2D;
+use fastlem::core::units::Length;
 use naturalneighbor::Interpolator;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashMap, HashSet};
+use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
+
+/// The elevation below which terrain counts as "water" for the road cost
+/// model: the top of the base-map colormap's blue band (`[0.0, 0.2]` in
+/// `common::rendering`). The canonical base map has no sites below sea
+/// level, so the low-elevation band *is* the rendered water — the penalty
+/// charges hops proportionally to their depth below this line, which makes
+/// a river ford (a few shallow hops) affordable but a large water region
+/// (many deep hops) effectively prohibitive.
+const WATER_LEVEL: f64 = 0.2;
 
 #[path = "common/mod.rs"]
 mod common;
@@ -178,6 +210,330 @@ fn rank_settlement_candidates(terrain: &Terrain2D, ring_radius: f64, top_n: usiz
     candidates
 }
 
+/// One hop of a state-aware road Dijkstra in the min-heap: the cost so far
+/// and the directed hop `(site, previous site)`. The start state is
+/// `(source, source)` — the only state where `site == previous`.
+#[derive(Clone, Copy)]
+struct RoadHeapEntry(f64, usize, usize);
+
+impl PartialEq for RoadHeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RoadHeapEntry {}
+
+impl PartialOrd for RoadHeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RoadHeapEntry {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // `BinaryHeap` is a max-heap, so invert the order to pop the
+        // smallest cost first
+        self.0
+            .partial_cmp(&other.0)
+            .unwrap_or(Ordering::Equal)
+            .reverse()
+            .then_with(|| self.1.cmp(&other.1).reverse())
+            .then_with(|| self.2.cmp(&other.2).reverse())
+    }
+}
+
+/// The cost of one hop of a road (the single source of truth for the
+/// cost model, shared by the Dijkstra and the link costs):
+///
+/// ```text
+/// edge length + turn_weight × turn + elevation_weight × |Δelevation|
+///           + water_weight × max(0, WATER_LEVEL − elevation of `j`)
+/// ```
+///
+/// where `turn` is 0.0 for a straight continuation and 1.0 for a full
+/// U-turn — `(1 − cos θ) / 2` of the turning angle at site `i` — and is
+/// 0.0 when `p == i` (the first hop out of a source), |Δelevation| is the
+/// elevation change along the hop, and the water term charges the depth
+/// below `WATER_LEVEL` of the hop's destination (a high cost that allows
+/// river fords but avoids large water regions; see `WATER_LEVEL`).
+fn road_hop_cost(
+    sites: &[Site2D],
+    elevations: &[f64],
+    edge: Length,
+    p: usize,
+    i: usize,
+    j: usize,
+    turn_weight: f64,
+    elevation_weight: f64,
+    water_weight: f64,
+) -> f64 {
+    // turning angle at `i` between the hops `p → i` and `i → j`
+    let vx = sites[i].x - sites[p].x;
+    let vy = sites[i].y - sites[p].y;
+    let tx = sites[j].x - sites[i].x;
+    let ty = sites[j].y - sites[i].y;
+    let mag = (vx * vx + vy * vy).sqrt() * (tx * tx + ty * ty).sqrt();
+    let turn = if mag > 0.0 {
+        let cos = ((vx * tx + vy * ty) / mag).clamp(-1.0, 1.0);
+        (1.0 - cos) / 2.0
+    } else {
+        0.0
+    };
+    let water = (WATER_LEVEL - elevations[j]).max(0.0);
+    edge
+        + turn_weight * turn
+        + elevation_weight * (elevations[j] - elevations[i]).abs()
+        + water_weight * water
+}
+
+/// The total cost of a road along `path` (a list of site indices):
+/// the sum of the hop costs, with the first hop charged no turn (the
+/// road "arrives" with no incoming direction).
+fn road_path_cost(
+    path: &[usize],
+    sites: &[Site2D],
+    elevations: &[f64],
+    turn_weight: f64,
+    elevation_weight: f64,
+    water_weight: f64,
+) -> f64 {
+    path.windows(2)
+        .enumerate()
+        .map(|(k, hop)| {
+            // the incoming direction of the first hop is unknown (the road
+            // "arrives" from nowhere), so it is charged no turn
+            let p = if k == 0 { hop[0] } else { path[k - 1] };
+            road_hop_cost(
+                sites,
+                elevations,
+                hop_len(sites, hop[0], hop[1]),
+                p,
+                hop[0],
+                hop[1],
+                turn_weight,
+                elevation_weight,
+                water_weight,
+            )
+        })
+        .sum()
+}
+
+/// The Euclidean length of the segment between two sites (the road cost
+/// model's "edge length" term, independent of the graph edge weight —
+/// the two coincide for the Delaunay graph, but this keeps the link cost
+/// self-contained).
+fn hop_len(sites: &[Site2D], i: usize, j: usize) -> Length {
+    let dx = sites[i].x - sites[j].x;
+    let dy = sites[i].y - sites[j].y;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// A road link between two settlement centers (indices into the
+/// `centers` list): its cost and its path (a list of site indices from
+/// the first center to the second). A path's *interior* never contains a
+/// third settlement center — a shortest road that passes through one is
+/// split into two links, so a pass-through never "counts" as a direct
+/// connection.
+struct Link {
+    from: usize,
+    to: usize,
+    cost: f64,
+    path: Vec<usize>,
+}
+
+/// Add a link between the settlement centers `a` and `b` along `path`
+/// (recomputing its cost from the cost model), keeping only the cheapest
+/// link for each center pair (order-insensitive key).
+fn add_link(
+    links: &mut HashMap<(usize, usize), Link>,
+    a: usize,
+    b: usize,
+    path: &[usize],
+    sites: &[Site2D],
+    elevations: &[f64],
+    turn_weight: f64,
+    elevation_weight: f64,
+    water_weight: f64,
+) {
+    let key = if a < b { (a, b) } else { (b, a) };
+    let cost = road_path_cost(
+        path,
+        sites,
+        elevations,
+        turn_weight,
+        elevation_weight,
+        water_weight,
+    );
+    match links.get(&key) {
+        Some(old) if old.cost <= cost => {}
+        _ => {
+            let (from, to) = (key.0, key.1);
+            links.insert(
+                key,
+                Link {
+                    from,
+                    to,
+                    cost,
+                    path: path.to_vec(),
+                },
+            );
+        }
+    }
+}
+
+/// The turn/elevation/water-aware shortest roads from one settlement to
+/// every site of the terrain graph.
+///
+/// The state is the directed hop `(current site, previous site)`, so the
+/// cost model can charge a penalty for *turning* at a site — plain
+/// Dijkstra over sites cannot do that (the turn cost depends on where the
+/// road came from). Each hop is priced by [`road_hop_cost`]:
+/// edge length + `turn_weight` × turn + `elevation_weight` ×
+/// |Δelevation| + `water_weight` × depth below `WATER_LEVEL` (on the
+/// final, pass-2 elevations).
+///
+/// Fully deterministic (no RNG): Dijkstra on a fixed graph with fixed
+/// weights, ties broken by site and previous-site index.
+///
+/// Returns the road cost from `source` to every site (`f64::INFINITY`
+/// for unreachable sites) and the road path — the list of site indices
+/// from `source` to that site — for every site.
+fn road_shortest_paths(
+    graph: &EdgeAttributedUndirectedGraph<Length>,
+    sites: &[Site2D],
+    elevations: &[f64],
+    source: usize,
+    turn_weight: f64,
+    elevation_weight: f64,
+    water_weight: f64,
+) -> (Vec<f64>, Vec<Vec<usize>>) {
+    let num = graph.order();
+    // encode a state (site, previous site) in one u64
+    let key = |i: usize, p: usize| (i as u64) * (num as u64) + p as u64;
+
+    let mut dist: HashMap<u64, f64> = HashMap::new();
+    let mut pred: HashMap<u64, u64> = HashMap::new();
+    let mut best_site: Vec<(f64, usize)> = vec![(f64::INFINITY, 0); num];
+
+    let mut heap: BinaryHeap<RoadHeapEntry> = BinaryHeap::new();
+    dist.insert(key(source, source), 0.0);
+    best_site[source] = (0.0, source);
+    heap.push(RoadHeapEntry(0.0, source, source));
+
+    while let Some(RoadHeapEntry(cost, i, p)) = heap.pop() {
+        let k = key(i, p);
+        let Some(&d) = dist.get(&k) else {
+            continue;
+        };
+        if cost > d {
+            continue; // a stale entry
+        }
+        if cost < best_site[i].0 {
+            best_site[i] = (cost, p);
+        }
+
+        for &(j, w) in graph.neighbors_of(i) {
+            let nd = cost
+                + road_hop_cost(
+                    sites,
+                    elevations,
+                    w,
+                    p,
+                    i,
+                    j,
+                    turn_weight,
+                    elevation_weight,
+                    water_weight,
+                );
+            let nk = key(j, i);
+            match dist.get(&nk) {
+                Some(&old) if nd >= old => {}
+                _ => {
+                    dist.insert(nk, nd);
+                    pred.insert(nk, k);
+                    heap.push(RoadHeapEntry(nd, j, i));
+                }
+            }
+        }
+    }
+
+    // reconstruct the path to every reachable site by walking the
+    // predecessor chain back to the start state `(source, source)`
+    let mut paths: Vec<Vec<usize>> = vec![Vec::new(); num];
+    for (j, &(cost, p)) in best_site.iter().enumerate() {
+        if cost.is_infinite() {
+            continue;
+        }
+        let mut path = vec![j];
+        let (mut i, mut prev) = (j, p);
+        while prev != i {
+            let pk = pred
+                .get(&key(i, prev))
+                .expect("a road path must trace back to its source");
+            prev = (pk % (num as u64)) as usize;
+            i = (pk / (num as u64)) as usize;
+            path.push(i);
+        }
+        path.reverse();
+        paths[j] = path;
+    }
+
+    (best_site.iter().map(|&(c, _)| c).collect(), paths)
+}
+
+/// Prim's minimum spanning tree over a complete graph with the given
+/// symmetric cost matrix (the roads connect 8–10 settlements, so the
+/// O(n²) complete-graph Prim is the whole algorithm). Returns the tree
+/// edges as `(from, to)` pairs.
+fn prim_mst(cost: &[Vec<f64>]) -> Vec<(usize, usize)> {
+    let n = cost.len();
+    if n <= 1 {
+        return Vec::new();
+    }
+    let mut in_tree = vec![false; n];
+    in_tree[0] = true;
+    let mut edges = Vec::with_capacity(n - 1);
+    for _ in 1..n {
+        let mut best = (f64::INFINITY, 0usize, 0usize);
+        for i in 0..n {
+            if !in_tree[i] {
+                for j in 0..n {
+                    if in_tree[j] && cost[i][j] < best.0 {
+                        best = (cost[i][j], i, j);
+                    }
+                }
+            }
+        }
+        in_tree[best.1] = true;
+        edges.push((best.1, best.2));
+    }
+    edges
+}
+
+/// Stamp a 3-pixel-wide line between two pixels (roads are thicker than the
+/// 1-pixel settlement cross; the short interpolation steps keep the line
+/// connected even for long, shallow segments).
+fn draw_thick_line(img: &mut image::RgbImage, ax: i64, ay: i64, bx: i64, by: i64, color: image::Rgb<u8>) {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let steps = (dx.abs().max(dy.abs()).max(1)) * 2;
+    let w = img.width() as i64;
+    let h = img.height() as i64;
+    for s in 0..=steps {
+        let t = s as f64 / steps as f64;
+        let x = (ax as f64 + dx as f64 * t).round() as i64;
+        let y = (ay as f64 + dy as f64 * t).round() as i64;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let px = (x + ox).clamp(0, w - 1) as u32;
+                let py = (y + oy).clamp(0, h - 1) as u32;
+                img.put_pixel(px, py, color);
+            }
+        }
+    }
+}
+
 /// The minimum Euclidean distance from candidate `k` to the centers of
 /// the settlements already chosen (infinity when nothing is chosen yet).
 fn min_dist_to_chosen(candidates: &[Candidate], k: usize, chosen: &[usize]) -> f64 {
@@ -204,6 +560,25 @@ fn main() {
     // plateau. The top is exactly flat (every site at the clamped pre-apply
     // mean), so the actual relief is 0.0 up to floating-point rounding.
     const RELIEF_THRESHOLD: f64 = 0.1;
+
+    // The road cost model weights (all in length units): the per-hop road
+    // cost is
+    //
+    //     edge length + ROAD_TURN_WEIGHT × turn
+    //                 + ROAD_ELEVATION_WEIGHT × |Δelevation|
+    //                 + ROAD_WATER_WEIGHT × depth below WATER_LEVEL
+    //
+    // where `turn` is 0.0 for a straight continuation and 1.0 for a full
+    // U-turn. All three are customizable here; they are tuned so a road
+    // strongly prefers straight routes (a turn-heavy path costs about ten
+    // times a straight one per unit turned), crosses gentle slopes
+    // cheaply, and pays a high price for low-elevation ("water") ground —
+    // a ford of a few shallow hops is affordable, a large water region is
+    // effectively prohibitive. Roads still follow the terrain graph (they
+    // never invent shortcuts).
+    const ROAD_TURN_WEIGHT: f64 = 5.0;
+    const ROAD_ELEVATION_WEIGHT: f64 = 0.5;
+    const ROAD_WATER_WEIGHT: f64 = 20.0;
 
     // ---------- pass 1: the shared base map + candidate ranking ----------
     // The base map is the exact map of `terrain_generation_advanced.rs`:
@@ -437,6 +812,234 @@ fn main() {
         );
     }
 
+    // ---------- roads: connect the settlements ----------
+    // The settlement centers are the road endpoints. The network is a
+    // **minimum spanning tree** (Prim's algorithm) over the complete
+    // settlement graph, augmented with the cheapest extra links until
+    // **every settlement is directly connected to at least two others** —
+    // the MST alone leaves leaves with a single connection, and a road
+    // network should feel like a network. Each link's weight is the
+    // shortest road cost between the two centers on the Delaunay terrain
+    // graph (the `graph` the model already builds) under the cost model
+    // above. A full Steiner tree could shorten the network further by
+    // adding Steiner points, but for 8–10 terminals in an example the MST
+    // baseline is the right trade-off; the road *paths* themselves are
+    // still cost-optimized (each is a shortest road).
+    //
+    // A shortest road between two centers that passes through a *third*
+    // settlement center is split into two links at that center: the
+    // pass-through counts as two direct connections (two roads merging
+    // into one leading into a settlement), and no link's interior ever
+    // contains a settlement, so a road from A to B never "counts" as a
+    // connection to a settlement C in between.
+    //
+    // One state-aware Dijkstra per settlement gives the cost from that
+    // settlement to every site (and the path to each), so the complete
+    // (≤ 10 × 10) link table is filled by `regions.len()` runs —
+    // deterministic, no RNG.
+    let centers: Vec<usize> = regions.iter().map(|(candidate, _)| candidate.index).collect();
+    let num_settlements = centers.len();
+    // site index → settlement index (to split roads at pass-through centers)
+    let mut site_to_settlement: Vec<Option<usize>> = vec![None; num_sites];
+    for (s, &center) in centers.iter().enumerate() {
+        site_to_settlement[center] = Some(s);
+    }
+    let road_runs: Vec<(Vec<f64>, Vec<Vec<usize>>)> = centers
+        .iter()
+        .map(|&c| {
+            road_shortest_paths(
+                graph,
+                model.sites(),
+                flat,
+                c,
+                ROAD_TURN_WEIGHT,
+                ROAD_ELEVATION_WEIGHT,
+                ROAD_WATER_WEIGHT,
+            )
+        })
+        .collect();
+
+    // links: split every pair's shortest road at intermediate settlement
+    // centers; keep only the cheapest link per center pair
+    let mut links: HashMap<(usize, usize), Link> = HashMap::new();
+    for i in 0..num_settlements {
+        for j in (i + 1)..num_settlements {
+            let path = &road_runs[i].1[centers[j]];
+            let (mut a, mut start) = (i, 0);
+            for (k, &site) in path.iter().enumerate() {
+                if let Some(s) = site_to_settlement[site] {
+                    if s != i && s != j {
+                        add_link(
+                            &mut links,
+                            a,
+                            s,
+                            &path[start..=k],
+                            model.sites(),
+                            flat,
+                            ROAD_TURN_WEIGHT,
+                            ROAD_ELEVATION_WEIGHT,
+                            ROAD_WATER_WEIGHT,
+                        );
+                        (a, start) = (s, k);
+                    }
+                }
+            }
+            add_link(
+                &mut links,
+                a,
+                j,
+                &path[start..],
+                model.sites(),
+                flat,
+                ROAD_TURN_WEIGHT,
+                ROAD_ELEVATION_WEIGHT,
+                ROAD_WATER_WEIGHT,
+            );
+        }
+    }
+
+    // the link graph: a pair of centers has a link only when their
+    // shortest road does not pass through a third settlement (then the
+    // links of the two segments take its place — the split chain keeps
+    // the graph connected), so missing pairs cost infinity
+    let link_key = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+    let cost_matrix: Vec<Vec<f64>> = (0..num_settlements)
+        .map(|i| {
+            (0..num_settlements)
+                .map(|j| {
+                    if i == j {
+                        0.0
+                    } else {
+                        links.get(&link_key(i, j)).map_or(f64::INFINITY, |l| l.cost)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    let mst = prim_mst(&cost_matrix);
+
+    // the network: the MST, plus the cheapest links that bring every
+    // settlement to at least two direct neighbors (each such link only
+    // ever raises a settlement's degree, so the loop terminates; the MST
+    // keeps the network connected no matter what is added)
+    let mut adj: Vec<HashSet<usize>> = (0..num_settlements).map(|_| HashSet::new()).collect();
+    let mut links_in: Vec<&Link> = Vec::new();
+    for &(a, b) in &mst {
+        let link = &links[&link_key(a, b)];
+        adj[a].insert(b);
+        adj[b].insert(a);
+        links_in.push(link);
+    }
+    loop {
+        let need: Vec<usize> = (0..num_settlements).filter(|&s| adj[s].len() < 2).collect();
+        if need.is_empty() {
+            break;
+        }
+        let mut best: Option<&Link> = None;
+        for link in links.values() {
+            if adj[link.from].contains(&link.to) || adj[link.to].contains(&link.from) {
+                continue; // the two centers are already directly connected
+            }
+            if !need.contains(&link.from) && !need.contains(&link.to) {
+                continue; // only add links that raise a settlement's degree
+            }
+            if best.map_or(true, |b| link.cost < b.cost) {
+                best = Some(link);
+            }
+        }
+        let Some(link) = best else {
+            break;
+        };
+        adj[link.from].insert(link.to);
+        adj[link.to].insert(link.from);
+        links_in.push(link);
+    }
+
+    let roads: Vec<&Vec<usize>> = links_in.iter().map(|link| &link.path).collect();
+
+    // ---------- check the road contract ----------
+    // the MST of a complete graph spans every settlement: n − 1 edges
+    assert_eq!(mst.len(), num_settlements.saturating_sub(1));
+    // every settlement is directly connected to at least two others
+    for (s, neighbors) in adj.iter().enumerate() {
+        assert!(
+            neighbors.len() >= 2,
+            "settlement {s} must be directly connected to at least two others (got {})",
+            neighbors.len()
+        );
+    }
+    // the network is connected (the MST alone already guarantees this)
+    let mut seen = vec![false; num_settlements];
+    let mut stack = vec![0usize];
+    seen[0] = true;
+    while let Some(s) = stack.pop() {
+        for &t in &adj[s] {
+            if !seen[t] {
+                seen[t] = true;
+                stack.push(t);
+            }
+        }
+    }
+    assert!(seen.iter().all(|&v| v), "the road network must be connected");
+    // every road connects its two centers, passes through no third
+    // settlement, and hops only along graph edges
+    for link in &links_in {
+        let road = &link.path;
+        assert_eq!(
+            road.first(),
+            Some(&centers[link.from]),
+            "a road must start at its first settlement"
+        );
+        assert_eq!(
+            road.last(),
+            Some(&centers[link.to]),
+            "a road must end at its second settlement"
+        );
+        for &site in &road[1..road.len() - 1] {
+            assert!(
+                site_to_settlement[site].is_none(),
+                "a road must not pass through a third settlement (it would be split into two links)"
+            );
+        }
+        for hop in road.windows(2) {
+            let (has_edge, _) = graph.has_edge(hop[0], hop[1]);
+            assert!(has_edge, "every road hop must be a graph edge");
+        }
+    }
+    // with zero turn/elevation/water weights the cost model is plain edge
+    // length, so the road costs must reproduce `graph_distance` (the
+    // library's own length-only Dijkstra) from the first settlement
+    let (zero_costs, _) =
+        road_shortest_paths(graph, model.sites(), flat, centers[0], 0.0, 0.0, 0.0);
+    let plain = graph_distance(graph, centers[0]);
+    for i in 0..num_sites {
+        assert!(
+            (zero_costs[i] - plain[i]).abs() <= 1e-6 * (1.0 + plain[i]),
+            "site {i}: zero-weight road cost {} must equal the plain graph distance {}",
+            zero_costs[i],
+            plain[i]
+        );
+    }
+
+    let total_cost: f64 = links_in.iter().map(|link| link.cost).sum();
+    println!(
+        "Roads: {} links over {} settlements (MST + augmentation to ≥ 2 direct neighbors per \
+         settlement; turn weight {:.1}, elevation weight {:.1}, water weight {:.1} below \
+         elevation {:.1}), total road cost {:.1} units",
+        links_in.len(),
+        num_settlements,
+        ROAD_TURN_WEIGHT,
+        ROAD_ELEVATION_WEIGHT,
+        ROAD_WATER_WEIGHT,
+        WATER_LEVEL,
+        total_cost
+    );
+    for (s, neighbors) in adj.iter().enumerate() {
+        let mut others: Vec<usize> = neighbors.iter().copied().collect();
+        others.sort_unstable();
+        println!("  settlement {:>2}: {} direct connections ({:?})", s + 1, neighbors.len(), others);
+    }
+
     // ---------- render both passes ----------
     // the shared hillshaded rendering of the base map (same style as
     // `terrain_generation_advanced.rs`). Both images interpolate the
@@ -446,7 +1049,7 @@ fn main() {
     let hillshade = Hillshade::default_settings();
     let interpolator = Interpolator::new(pass1.sites());
 
-    let render = |elevations: &[f64], file: &str| {
+    let render = |elevations: &[f64], file: &str, roads: &[&[usize]]| {
         let img_width = 500;
         let img_height = 500;
 
@@ -463,6 +1066,18 @@ fn main() {
                     let color = apply_brightness(base_map_color(&perlin, site, elevation), brightness);
                     image_buf.put_pixel(imgx as u32, imgy as u32, image::Rgb(color));
                 }
+            }
+        }
+
+        // draw the road network in white, under the settlement markers
+        let road_color = image::Rgb([255, 255, 255]);
+        for road in roads {
+            for hop in road.windows(2) {
+                let ax = (model.sites()[hop[0]].x / BOUND_MAX.x * img_width as f64).round() as i64;
+                let ay = (model.sites()[hop[0]].y / BOUND_MAX.y * img_height as f64).round() as i64;
+                let bx = (model.sites()[hop[1]].x / BOUND_MAX.x * img_width as f64).round() as i64;
+                let by = (model.sites()[hop[1]].y / BOUND_MAX.y * img_height as f64).round() as i64;
+                draw_thick_line(&mut image_buf, ax, ay, bx, by, road_color);
             }
         }
 
@@ -496,14 +1111,19 @@ fn main() {
         image_buf.save(file).unwrap();
     };
 
-    // pass 1: the base map with the settlement placements marked
-    render(base, "images/out/settlements/settlements_pass1.png");
-    // pass 2: the map after the plateaus are applied
-    render(flat, "images/out/settlements/settlements_pass2.png");
+    // pass 1: the base map with the settlement placements marked (no roads
+    // yet — the network is drawn on the final, pass-2 terrain)
+    render(base, "images/out/settlements/settlements_pass1.png", &[]);
+    // pass 2: the map after the plateaus are applied, with the road network
+    let road_slices: Vec<&[usize]> = roads.iter().map(|r| r.as_slice()).collect();
+    render(flat, "images/out/settlements/settlements_pass2.png", &road_slices);
 
     println!(
         "Rendered images/out/settlements/settlements_pass1.png (settlement placements marked \
-         in gold) and settlements_pass2.png (the map after the plateaus)."
+         in gold) and settlements_pass2.png (the map after the plateaus, with the road \
+         network connecting the settlements in white)."
     );
-    println!("All contract checks passed (determinism, canonical base map, blend band, relief, no new water).");
+    println!(
+        "All contract checks passed (determinism, canonical base map, blend band, relief, no new water, roads)."
+    );
 }
