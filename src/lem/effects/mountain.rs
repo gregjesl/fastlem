@@ -13,11 +13,10 @@ use crate::core::{
 ///
 /// The peak is the counterpart of [Prominence](crate::core::prominence::Prominence)
 /// with a user-chosen "where": the summit is placed at the deterministic
-/// "deepest" site of the region — the land site (elevation ≥ 0, after the
-/// coast is shaped) with the largest graph distance to the rim (the nearest
-/// non-member site, via the multi-source
-/// [`graph_distances`]), and a
-/// smooth radial bump is added on top of the generated elevations:
+/// "deepest" site of the region — the land site (elevation ≥ 0, in the
+/// elevations the effect sees) with the largest graph distance to the rim
+/// (the nearest non-member site, via the multi-source [`graph_distances`]),
+/// and a smooth radial bump is added on top of the generated elevations:
 ///
 ///  - the summit ends up **exactly** `prominence` higher than its
 ///    surrounding pre-bump terrain (the same guarantee as

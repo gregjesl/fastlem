@@ -46,19 +46,20 @@ Pipeline: **sites → model → parameters → simulation loop → terrain**
 5. **Terrain** (`Terrain2D`): sites + elevations + natural-neighbor interpolator
    (crate `naturalneighbor`). `get_elevation(&Site2D)` gives an interpolated
    elevation in O(log N) — used to render images.
-   - Optional **coast** post-step (`Model::apply_coast`, run by `generate()`
-     after the loop when `set_coast` was called): a contiguous arc of the map
-     perimeter (length `width × perimeter`, seeded-random start) is the coast;
-     the band of width `depth × min(map dims)` inside it becomes water
-     (elevation < 0, sea level is 0, sloping down toward the map edge), the
-     beach blends into land over one band width, and everything else is left
-     as generated. `width = 0` → pure land, `width = 1` → island.
    - Optional **prominences** post-step (`Model::apply_prominences`, run by
-     `generate()` after the coast, when `set_prominences` was called): each
+     `generate()` after the loop, when `set_prominences` was called): each
      `Prominence` is placed at a seeded-random land site (elevation ≥ 0, at
      least 2 peak radii from the other peaks) and a smooth radial bump is
      added so the summit ends up exactly at the requested prominence above
      the surrounding terrain. Water sites are skipped, so water stays water.
+   - **Edge water is not a core step**: water at the edge of the map is an
+     example-owned region-effect recipe (`examples/common/coast_behavior.rs`,
+     see §3): a contiguous arc of the map perimeter (length `width × perimeter`,
+     seeded-random start) — the band of width `depth × min(map dims)` inside it
+     becomes water (elevation < 0, sea level is 0, sloping down toward the map
+     edge) and the shoreline is ramped smoothly to sea level. `width = 0` →
+     pure land, `width = 1` → island. The final water is queryable from core
+     via `Terrain2D::water_region()`.
 
 Algorithm references (full citations in the root README):
 Steer 2021 (Salève model), Cordonnier et al. 2016 (drainage network).
@@ -74,7 +75,6 @@ src/core/                      fundamental types — no simulation logic
                                Area, Slope; Step = u32
   parameters.rs                TopographicalParameters (builder-style setters, Lerpable impl)
   traits.rs                    Site trait + Model<S,T> trait  ← the extension point for new models
-  coast.rs                     Coast { width, depth } — edge-water parameters (fractions in [0,1])
   prominence.rs                Prominence { prominence } — the height of one peak above its surroundings
   region.rs                    Region (connected set of node indices, O(1) contains) + RegionSpec
                                (Disk / Random) + RegionError — the model-agnostic "where" for features
@@ -84,7 +84,7 @@ src/core/                      fundamental types — no simulation logic
   graph_distance.rs            edge-length-weighted shortest paths (Dijkstra): graph_distance,
                                graph_distances (multi-source) — graph counterpart of Euclidean distance
 src/lem/                       the simulation ("LEM" = Landscape Evolution Model)
-  generator.rs                 TerrainGenerator (set_model/set_parameters/set_coast/set_m_exp/set_prominences
+  generator.rs                 TerrainGenerator (set_model/set_parameters/set_m_exp/set_prominences
                                /set_region_effects) + the full iteration loop (heart of the library)
   effects/                     built-in region effects (the "recipe book": deterministic exemplars)
     mountain.rs                Mountain { prominence } — one peak at the deepest site of the region
@@ -103,8 +103,7 @@ src/models/                    implementations of the Model trait
     builder.rs                 TerrainModel2DBuilder (name corrected in this fork; upstream spells it wrong)
     model.rs                   TerrainModel2D (new() is pub(crate); public path = builder.build();
                                stores the bounding box — bound_min()/bound_max(); implements
-                               Model::apply_coast for the edge water and Model::apply_prominences
-                               for the mountain peaks)
+                               Model::apply_prominences for the mountain peaks)
     terrain.rs                 Terrain2D (new() is pub(crate); sites(), elevations(), get_elevation())
     interpolator.rs            PRIVATE mod: natural-neighbor wrapper
 examples/                      runnable demos, each renders image.png into the CWD
@@ -119,18 +118,28 @@ examples/                      runnable demos, each renders image.png into the C
                                `build_advanced_model()` + `advanced_parameters()` —
                                the model and parameters of the map — and
                                `generate_advanced_map()`, their composition; fault/
-                               reef warp, `determine_outlets`, `octaved_perlin`)
-                               and rendering.rs the hillshaded rendering
-                               (climate-mixed colormap, `Hillshade`, color
-                               math). All examples build off this map so their
-                               outputs compare apples to apples
+                               reef warp, `determine_outlets`, `octaved_perlin`),
+                               coast_behavior.rs the edge-water recipe (the
+                               example-owned replacement for the former core
+                               coast: `water_region`/`beach_region` region
+                               builders + `CoastBehavior`/`BeachRamp` effects,
+                               seeded arc, `COAST_RNG_SEED`) and rendering.rs
+                               the hillshaded rendering (climate-mixed
+                               colormap, `Hillshade`, color math). All examples
+                               build off this map so their outputs compare
+                               apples to apples
   terrain_generation_advanced.rs  showcase: renders the shared base map (see
                                common/) — hillshading + climate-mixed colormap
                                (~60 lines)
   data/sample.json             seed nodes: {x, y, erodibility, is_outlet}
-  coast.rs                     no water / partial coast / island (30k sites) → images/out/coast/
-  prominences.rs               mountains on land / along a coast / on an island (30k sites)
-                               → images/out/prominences/
+  coast.rs                     no water / partial coast / island (30k sites) — edge water
+                               as the common/coast_behavior.rs recipe; asserts bit-identity
+                               outside the water+beach bands, exactly the requested water,
+                               connected water and land, deterministic → images/out/coast/
+  prominences.rs               mountains on land / along a coast / on an island (30k sites),
+                               two-pass (coast recipe, then Mountain per disk); asserts
+                               bit-identity outside the disks, exact prominences, distinct
+                               local maxima, deterministic → images/out/prominences/
   settlements.rs               two-pass settlement demo on the
                                shared base map (common::advanced): pass 1 ranks candidates
                                (flatness / elevation moderation / water heuristic, land
@@ -165,19 +174,15 @@ examples/                      runnable demos, each renders image.png into the C
                                sites)
                                → images/out/biomes/biomes.png
 tests/                         visual smoke tests (render image.png; no assertions), plus
-                               assertion suites for the coast, the prominences and the region effects
-  coast.rs                     integration tests WITH real assertions (width 0 → pure land and
-                               identical to no-coast; width 1 → island; width 0.5 → contiguous
-                               water band at the requested depth, land connected; invalid
-                               parameters → GenerationError)
+                               assertion suites for the prominences and the region effects
   prominences.rs               integration tests WITH real assertions (summit exactly at the
                                requested prominence, on land, a distinct local max, water
-                               untouched, works alongside the coast, deterministic; invalid
-                               values → GenerationError::InvalidProminence)
+                               untouched, deterministic; invalid values →
+                               GenerationError::InvalidProminence)
   region_effects.rs            integration tests WITH real assertions (Mountain summit exactly
                                at the requested prominence, on land, a distinct local max, water
-                               untouched, works alongside the coast, deterministic; invalid
-                               regions → GenerationError::InvalidRegion; two-effect insertion
+                               untouched, deterministic; invalid regions →
+                               GenerationError::InvalidRegion; two-effect insertion
                                order, later entry wins; overlaps apply sequentially; `prepare`
                                rewrites the pre-simulation parameters; Plateau flattens the
                                region exactly to the clamped pre-apply mean with a flat top,
@@ -199,7 +204,6 @@ agents/                        notes for agents
 | `Site2D { x, y }` | `models::surface::sites` | Implements `Site`; `From<Site2D> for naturalneighbor::Point` |
 | `TerrainModel2DBuilder` | `models::surface::builder` | `from_random_sites(n, min, max)` (deterministic seed), `set_sites`, `set_bounding_box`, `relaxate_sites(k)` (Lloyd via voronoice), `add_edge_sites(nx, ny)`, `build()` → `Result<TerrainModel2D, ModelBuilderError>` |
 | `TerrainModel2D` | `models::surface::model` | `new()` is `pub(crate)`. Implements `Model<Site2D, Terrain2D>`: `num()`, `sites()`, `areas()`, `default_outlets()`, `graph()`; plus `bound_min()` / `bound_max()` (the sites' bounding box) |
-| `Coast { width, depth }` | `core::coast` | Edge-water parameters: `width` = fraction of the perimeter that is coast (0 = pure land, 1 = island), `depth` = beach distance from the edge as a fraction of the smallest map dimension. Both must be finite and in `[0, 1]`. `Default` = no coast; `Coast::new(width, depth)` |
 | `Prominence` | `core::prominence` | One mountain peak: `prominence` = its height above the surrounding terrain (topographic prominence). Must be a finite, positive number; `Prominence::new(h)` |
 | `Region` | `core::region` | A model-agnostic set of node indices into `Model::sites()` (sorted, deduplicated, O(1) `contains`). `new(sites)` (dedupes, rejects empty), `from_mask`, `sites()`, `len()`, `contains(i)`, `validate(num)` (range + non-empty), `check(num, graph)` (validate + `is_connected`), `is_connected(graph)`, `has_rim(graph)` (≥ 1 boundary edge to a non-member), `complement(num)` |
 | `RegionEffect` | `core::region_effect` | The public extension point for region-targeted behavior: `prepare(&Region, &mut [TopographicalParameters])` (pre-simulation parameter generation, default no-op) and `apply(&Region, &mut [Elevation], &graph) -> Result<(), RegionEffectError>` (post-simulation shaping, default no-op). Object-safe; the crate never hands an RNG to effects — they own their determinism |
@@ -210,9 +214,9 @@ agents/                        notes for agents
 | `RegionSpec` | `core::region` | Geometric intent resolved against any `M: Model<S, T>` into `Result<Region, RegionError>`: `Disk { center, radius }` (sites within `radius`, restricted to the center's connected component) and `Random { size }` (seeded contiguous blob, `REGION_RNG_SEED`). `resolve(model)` |
 | `graph_distance` | `core::graph_distance` | `graph_distance(graph, seed)` / `graph_distances(graph, seeds)` — edge-length-weighted Dijkstra; one `Vec<Length>` per query, `f64::INFINITY` for unreachable sites |
 | `TopographicalParameters` | `core::parameters` | `Default`: elevation 0, erodibility 1, uplift 1, not outlet, no max_slope. Builder-style `set_*`. Implements `Lerpable` (spatial interpolation of parameters) |
-| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `set_coast(Coast)` (edge water; default = none), `set_prominences(Vec<Prominence>)` (mountain peaks; default = none), `set_region_effects(Vec<(Region, Box<dyn RegionEffect>)>)` (region-targeted effects; default = none), `generate()` → `Result<Terrain2D, GenerationError>`. **Not `Clone`** (region effects are boxed trait objects) |
+| `TerrainGenerator` | `lem::generator` | `set_model`, `set_parameters(Vec<...>)`, `set_max_iteration`, `set_m_exp(f64)` (stream-power exponent, default `0.5`, must be finite and > 0), `set_prominences(Vec<Prominence>)` (mountain peaks; default = none), `set_region_effects(Vec<(Region, Box<dyn RegionEffect>)>)` (region-targeted effects; default = none), `generate()` → `Result<Terrain2D, GenerationError>`. **Not `Clone`** (region effects are boxed trait objects) |
 | `Terrain2D` | `models::surface::terrain` | `new()` is `pub(crate)` (takes the private interpolator type). `sites()`, `elevations()` (parallel vectors, same indices), `get_elevation(&Site2D) -> Option<Elevation>`, `graph()`, `water_region() -> Option<Region>` (largest connected component of sites below sea level) |
-| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T`, `apply_coast(&mut [Elevation], &Coast)` and `apply_prominences(&mut [Elevation], &[Prominence])` (both default no-ops; the 2D model shapes the edge water and the peaks) |
+| `Site` / `Model` traits | `core::traits` | `Site: Copy + Clone + Default` with `distance` / `squared_distance`. `Model<S, T>` with `create_terrain_from_result(&[Elevation]) -> T` and `apply_prominences(&mut [Elevation], &[Prominence])` (default no-op; the 2D model shapes the peaks) |
 | Unit aliases | `core::units` | `Length`, `Elevation`, `UpliftRate`, `Erodibility`, `Area`, `Slope` are all `f64`; `Step = u32` |
 
 ### Minimal usage (also in the root README)
@@ -250,7 +254,7 @@ only, not in the library.
 | Change simulation math (response time, celerity, slope clamp, convergence) | `src/lem/generator.rs` |
 | Change flow routing / lake handling | `src/lem/stream_tree.rs` |
 | Change basin iteration | `src/lem/drainage_basin.rs` |
-| Coast / edge water (coast arc, water band, blending) | `src/core/coast.rs`, `Model::apply_coast` impl + `perimeter_arc_segments` in `src/models/surface/model.rs`, `set_coast` in `src/lem/generator.rs`, `tests/coast.rs` |
+| Coast / edge water (coast arc, water band, shoreline ramp) | `examples/common/coast_behavior.rs` (the recipe: region builders + effects), `examples/coast.rs` (the demo + its assertions) — there is no core coast API anymore |
 | Mountains / prominences (peak placement, bump shape) | `src/core/prominence.rs`, `Model::apply_prominences` impl in `src/models/surface/model.rs`, `set_prominences` + `InvalidProminence` in `src/lem/generator.rs`, `tests/prominences.rs` |
 | Regions (spec resolution, validation, graph distance) | `src/core/region.rs`, `src/core/graph_distance.rs`, `Terrain2D::water_region` in `src/models/surface/terrain.rs` |
 | Region effects (trait contract, validation, recipes) | `src/core/region_effect.rs`, `set_region_effects` + `InvalidRegion`/`RegionEffect` error variants in `src/lem/generator.rs`, `src/lem/effects/mountain.rs`, `src/lem/effects/plateau.rs`, `tests/region_effects.rs` |
@@ -278,7 +282,7 @@ Verified with Rust **1.100.1** (2026):
 |---|---|
 | `cargo check --all-targets` | fast compile check (lib + examples + tests) — passes as of HEAD `58710f8` |
 | `cargo build --release` | optimized build |
-| `cargo test` | runs the visual smoke tests plus the assertion suites (`coast.rs`, `prominences.rs`, 10k sites each; writes `image.png` into CWD, gitignored) |
+| `cargo test` | runs the visual smoke tests plus the assertion suites (`prominences.rs`, `region_effects.rs`, 10k sites where they build maps; writes `image.png` into CWD, gitignored) |
 | `cargo run --example landscape_evolution --release` | minimal demo → `image.png` |
 | `cargo run --example terrain_generation --release` | noise-driven demo |
 | `cargo run --example sample_terrain --release` | seed-node demo (needs `examples/data/sample.json`) |
@@ -312,10 +316,11 @@ The hashes were re-recorded on 2026-12-19 when the lake-removal regression
 - Use the **unit aliases** from `core::units` in signatures instead of bare `f64`.
 - **Determinism**: RNGs are intentionally seeded with fixed values
   (`StdRng::from_seed([0u8; 32])` in the builder, `seed_from_u64(0)` in the
-  generator, `seed_from_u64(COAST_RNG_SEED)` for the coast location,
-  `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations,
+  generator, `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations,
   `seed_from_u64(REGION_RNG_SEED)` for `RegionSpec::Random` blobs) so output is
-  reproducible. Keep it that way — don't introduce unseeded randomness.
+  reproducible. Keep it that way — don't introduce unseeded randomness. The
+  example-owned edge-water recipe seeds its arc with `COAST_RNG_SEED`
+  (`0x636F617374`, "coast") in `examples/common/coast_behavior.rs`.
   Region effects introduce **no new RNGs**: the crate never hands an RNG to a
   `RegionEffect` (the trait docs put determinism on the effect itself), and the
   `Mountain` recipe is RNG-free (its summit is the deterministic deepest site
@@ -345,17 +350,25 @@ unused `rtree_rs` dependency).
 - `max_slope` is in **radians**, range `[0, π/2)`; clamping uses `tan(max_slope)`.
 - The stream-power exponent `m` is configurable via `TerrainGenerator::set_m_exp(m)` (must be finite and > 0, otherwise `GenerationError::InvalidMExp`); the default is `DEFAULT_M_EXP = 0.5` in `generator.rs`.
 - `uplift_rate` defaults to 1.0; upstream docs discourage tuning it.
-- **Prominences are a post-step that runs after the coast** (in `generate()`:
-  simulation → `apply_coast` → `apply_prominences`), so "on land" means
-  elevation ≥ 0 *after* the beach is shaped — peaks never appear in the water
-  band, and the bump skips water sites entirely (water stays water). If you
-  change the order, re-check `tests/prominences.rs::prominences_work_alongside_the_coast`.
+- **Edge water is example-owned, not core**: there is no `Coast` / `set_coast` /
+  `apply_coast` API anymore. The water band is built by the recipe in
+  `examples/common/coast_behavior.rs` (regions + `CoastBehavior` / `BeachRamp`
+  region effects); core only *queries* the final water via
+  `Terrain2D::water_region()`. Features that need water (settlements, biomes,
+  the prominences example) read that region from the pass-1 terrain.
+- **Prominences are a post-step that runs right after the simulation** (in
+  `generate()`: simulation → `apply_prominences`), so "on land" for a core
+  prominence means elevation ≥ 0 as generated, and the bump skips water sites
+  entirely (water stays water).
 - **Region effects run last**: in `generate()` the order is simulation →
-  `apply_coast` → `apply_prominences` → each `RegionEffect::apply` in insertion
-  order (so "on land" for a recipe means elevation ≥ 0 after the coast), while
+  `apply_prominences` → each `RegionEffect::apply` in insertion
+  order (so "on land" for a recipe means elevation ≥ 0 after the earlier
+  effects), while
   `RegionEffect::prepare` runs before the simulation, after the parameters are
   validated. Regions are validated with `Region::check` (range, non-empty,
   connected) before any mutation → `GenerationError::InvalidRegion(index, err)`;
+  a recipe that needs water (e.g. the edge-water recipe's `BeachRamp`) receives
+  the water `Region` from the caller, not from the generator;
   a failing `apply` → `GenerationError::RegionEffect` (wrapping
   `RegionEffectError`). Overlapping regions are legal; the later entry wins per
   site. See `tests/region_effects.rs`.
@@ -366,8 +379,9 @@ unused `rtree_rs` dependency).
   `add_edge_sites` additionally requires sites.
 - Most "tests" in `tests/` are **visual smoke tests** — no `assert!`; passing means
   "it ran and wrote an image". The exceptions are the assertion suites in
-  `tests/coast.rs`, `tests/prominences.rs` and `tests/region_effects.rs` (and
-  the `#[cfg(test)]` units in the library itself) — those do carry real
+  `tests/prominences.rs` and `tests/region_effects.rs` (and the in-example
+  assertions in `examples/coast.rs` / `examples/prominences.rs`, and the
+  `#[cfg(test)]` units in the library itself) — those do carry real
   behavioral assertions. For everything else, render and eyeball `image.png`.
 - `Cargo.lock` and `image.png` are gitignored.
 - External crates doing the heavy lifting — check their docs (docs.rs) rather than

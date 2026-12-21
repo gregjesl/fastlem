@@ -212,61 +212,6 @@ fn mountain_is_a_peak_in_the_region_at_the_requested_height() {
 }
 
 #[test]
-fn mountain_works_alongside_the_coast() {
-    const P: f64 = 10.0;
-    use fastlem::core::coast::Coast;
-
-    let (model, parameters) = model_and_parameters();
-    let region = RegionSpec::Disk { center: 17, radius: 25.0 }
-        .resolve(&model)
-        .unwrap();
-
-    let with_coast = TerrainGenerator::default()
-        .set_model(model.clone())
-        .set_parameters(parameters.clone())
-        .set_coast(Coast::new(0.5, 0.3));
-    let base_terrain = with_coast.generate().unwrap();
-
-    let with_coast_and_mountain = TerrainGenerator::default()
-        .set_model(model.clone())
-        .set_parameters(parameters.clone())
-        .set_coast(Coast::new(0.5, 0.3))
-        .set_region_effects(vec![(region.clone(), Box::new(Mountain::new(P)))]);
-    let terrain = with_coast_and_mountain.generate().unwrap();
-
-    let base = base_terrain.elevations();
-    let elevations = terrain.elevations();
-
-    // the coast is still there: the water sites are untouched
-    for i in 0..base.len() {
-        if base[i] < 0.0 {
-            assert_eq!(
-                elevations[i], base[i],
-                "site {i}: water must stay water"
-            );
-        }
-    }
-
-    // the summit is placed on land (not in the water band)
-    let summit = deepest_land_site(&model, &region, base)
-        .expect("the test region must contain a land site");
-    assert!(
-        base[summit] >= 0.0,
-        "the summit must be placed on land (base elevation {})",
-        base[summit]
-    );
-    assert!(
-        (elevations[summit] - base[summit] - P).abs() <= TOL,
-        "the summit must be exactly the requested prominence above its surroundings (got {})",
-        elevations[summit] - base[summit]
-    );
-    assert!(
-        is_local_max(&model, elevations, summit),
-        "the summit must be a local maximum"
-    );
-}
-
-#[test]
 fn invalid_regions_are_rejected() {
     let (model, parameters) = model_and_parameters();
     let num = model.num();

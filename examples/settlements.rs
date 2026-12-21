@@ -726,7 +726,7 @@ fn main() {
     // ---------- pass 2: apply the plateaus ----------
     // pass 2 is pass 1 with the `Plateau` effect's `apply` phase run on
     // every region — the exact post-simulation step the generator
-    // performs (simulation → coast → prominences → each `apply` in
+    // performs (simulation → prominences → each `apply` in
     // insertion order), run here directly on a copy of the pass-1
     // elevations.
     //

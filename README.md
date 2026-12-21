@@ -69,14 +69,17 @@ The stream power exponent can also be configured per generator with `TerrainGene
 
 ### Water at the edge of the map
 
-By default the generated map is a pure land map. Water at the edge of the map can be added with `TerrainGenerator::set_coast(coast)`, where `coast` is a [`Coast`](https://docs.rs/fastlem/latest/fastlem/core/coast/struct.Coast.html) with two properties:
+By default the generated map is a pure land map. Water at the edge of the map is provided as an example-owned recipe built on region effects (rather than as core API): `examples/common/coast_behavior.rs` builds a contiguous arc of the map's perimeter and exposes the region builders and two `RegionEffect`s — `water_region` / `beach_region` and `CoastBehavior` (the water band) / `BeachRamp` (the smooth shoreline ramp). The recipe's parameters mirror the former core coast:
 
- - **width** is the fraction of the map's perimeter that is coast, in the range `[0, 1]`. The coast is a *contiguous* arc of the perimeter, whose location is randomized (with a fixed seed, so it is reproducible). `0` produces a pure land map, `1` makes an island.
- - **depth** is how far the beach (the land-water boundary) is from the edge of the map, in the range `[0, 1]`, as a fraction of the map's smallest dimension.
+ - **width** is the fraction of the map's perimeter that is water, in the range `(0, 1]`. The water is a *contiguous* arc of the perimeter, whose location is randomized (with a fixed seed, so it is reproducible). `0` produces a pure land map, `1` makes an island.
+ - **depth** is how far the beach (the land-water boundary) is from the edge of the map, in the range `[0, 1]`, as a fraction of the map's smallest dimension. It must be positive when `width` is.
 
-Water is below sea level (elevation `0`), fills the band between the map edge and the beach line, and slopes down from the beach line toward the map edge; outside the band the elevations are left as generated. Both values must be finite (otherwise `GenerationError::InvalidCoastWidth` / `GenerationError::InvalidCoastDepth` is returned).
+Water is below sea level (elevation `0`), fills the band between the map edge and the beach line, and slopes down from the beach line toward the map edge; the shoreline is ramped smoothly to sea level, and outside the water and beach bands the elevations are left as generated. The recipe is deterministic (fixed seed, no RNG handed to the effects).
 
 ```rust
+// the edge-water recipe from examples/common/coast_behavior.rs
+let water = water_region(&model, 0.5, 0.3).unwrap(); // water covering half the perimeter
+let beach = beach_region(&model, 0.5, 0.3).unwrap(); // the shoreline band
 let terrain = TerrainGenerator::default()
     .set_model(model)
     .set_parameters(
@@ -84,10 +87,15 @@ let terrain = TerrainGenerator::default()
             .map(|_| TopographicalParameters::default().set_erodibility(1.0))
             .collect::<_>(),
     )
-    .set_coast(Coast::new(0.5, 0.3)) // a coast covering half the perimeter
+    .set_region_effects(vec![
+        (water, Box::new(CoastBehavior)),
+        (beach, Box::new(BeachRamp::new(water))),
+    ])
     .generate()
     .unwrap();
 ```
+
+`Terrain2D::water_region()` still exposes the final water (the largest connected set of sites below sea level), so downstream features reason over the same node sets.
 
 ### Mountain prominences
 
@@ -119,7 +127,7 @@ let terrain = TerrainGenerator::default()
 User-defined, region-targeted behavior can be added with `TerrainGenerator::set_region_effects(region_effects)`, where each entry is a pair of a [`Region`](https://docs.rs/fastlem/latest/fastlem/core/region/struct.Region.html) ("where") and a boxed [`RegionEffect`](https://docs.rs/fastlem/latest/fastlem/core/region_effect/trait.RegionEffect.html) ("what happens there"). An effect has two phases, mirroring the split of the pipeline, and both run in **insertion order** (the effect inserted first runs first):
 
  - **`prepare(&Region, &mut [TopographicalParameters])`** runs before the simulation, after the parameters have been validated; it can rewrite them (regimes, outlets, noise fields, ...). Default: no-op.
- - **`apply(&Region, &mut [Elevation], &graph) -> Result<(), RegionEffectError>`** runs after the simulation, after the coast and the prominences have been shaped; it can reshape the final elevations (bumps, flattening, ...). Default: no-op.
+ - **`apply(&Region, &mut [Elevation], &graph) -> Result<(), RegionEffectError>`** runs after the simulation, after the prominences have been shaped; it can reshape the final elevations (bumps, flattening, ...). Default: no-op.
 
 Every region is validated against the model before any mutation (indices in range, non-emptiness, connectedness — `GenerationError::InvalidRegion` otherwise); a failing effect surfaces as `GenerationError::RegionEffect`. Overlapping regions are legal: at every site, the effect inserted later runs last and wins. The crate never hands an RNG to an effect — effects are responsible for their own determinism.
 

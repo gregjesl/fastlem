@@ -20,6 +20,14 @@
 //! - [`rendering`] — the hillshaded base-map rendering shared by the
 //!   examples: the climate-mixed colormap, [`rendering::Hillshade`] and the
 //!   color math underneath.
+//!
+//! `coast_behavior.rs` (the coastline as a `RegionEffect` recipe) is pulled
+//! in directly by the examples that use it:
+//!
+//! ```rust
+//! #[path = "common/coast_behavior.rs"]
+//! mod coast_behavior;
+//! ```
 
 pub mod advanced;
 pub mod rendering;

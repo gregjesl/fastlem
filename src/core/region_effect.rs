@@ -35,8 +35,8 @@ pub enum RegionEffectError {
 ///    after the topographical parameters have been validated, and may
 ///    rewrite them (regimes, outlets, noise fields, ...).
 ///  - [`apply`](RegionEffect::apply) runs **after the simulation**, after
-///    the coast and the prominences have been shaped, and may reshape the
-///    final elevations (bumps, flattening, ...).
+///    the prominences have been shaped, and may reshape the final elevations
+///    (bumps, flattening, ...).
 ///
 /// Both phases run in **insertion order**: the effect inserted first runs
 /// first. Overlapping regions are legal — at every site, the effect
@@ -66,8 +66,7 @@ pub trait RegionEffect {
     /// Post-simulation elevation shaping.
     ///
     /// `elevations` holds the final elevations of the simulation, with the
-    /// coast and the prominences already shaped, so water (elevation
-    /// below sea level, `0`) is in its final state. `graph` is the model
+    /// prominences already shaped. `graph` is the model
     /// graph (edge weight = distance), the same one the simulation ran
     /// on. The effect is expected to modify only the elevations of the
     /// sites of `region`, but all of them are visible.

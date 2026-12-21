@@ -3,13 +3,13 @@ use super::units::Elevation;
 /// A mountain prominence (a distinct peak) to add to the generated terrain.
 ///
 /// Each prominence is placed at a random location **on land** (a site with
-/// elevation ≥ 0, after the coast has been shaped) and a smooth radial bump of
+/// elevation ≥ 0) and a smooth radial bump of
 /// height `prominence` is added on top of the generated elevations: the summit
 /// site is exactly `prominence` higher than the surrounding base terrain, and
 /// the bump decays smoothly to zero over a radius of a few local site
 /// spacings.
 ///
-/// Placement uses a fixed seed (like the coast location), so it is
+/// Placement uses a fixed seed, so it is
 /// reproducible.
 ///
 /// ### Properties

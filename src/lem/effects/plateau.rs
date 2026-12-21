@@ -34,7 +34,7 @@ pub const BLEND_WIDTH_FRACTION: f64 = 0.25;
 ///  - `apply` flattens the region toward the **mean of its pre-apply
 ///    elevations**, clamped at sea level (0.0): the mean of all the
 ///    region's elevations as the effect sees them (after the simulation,
-///    the coast and the prominences), raised to 0.0 if it is below. The
+///    and the prominences), raised to 0.0 if it is below. The
 ///    clamp is documented behavior, not an accident: a plateau must never
 ///    create new water — a region whose mean is below sea level becomes a
 ///    flat 0.0 shelf. Every member site ends up **exactly** at the target

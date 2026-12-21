@@ -1,4 +1,3 @@
-use fastlem::core::coast::Coast;
 use fastlem::core::parameters::TopographicalParameters;
 use fastlem::core::prominence::Prominence;
 use fastlem::core::traits::{Model, Site};
@@ -40,15 +39,11 @@ fn model_and_parameters() -> (TerrainModel2D, Vec<TopographicalParameters>) {
 fn generate(
     model: &TerrainModel2D,
     parameters: &[TopographicalParameters],
-    coast: Option<Coast>,
     prominences: &[Prominence],
 ) -> Terrain2D {
     let mut generator = TerrainGenerator::default()
         .set_model(model.clone())
         .set_parameters(parameters.to_vec());
-    if let Some(coast) = coast {
-        generator = generator.set_coast(coast);
-    }
     if !prominences.is_empty() {
         generator = generator.set_prominences(prominences.to_vec());
     }
@@ -93,7 +88,7 @@ fn find_summit(
 fn no_prominences_is_a_no_op() {
     let (model, parameters) = model_and_parameters();
 
-    let plain = generate(&model, &parameters, None, &[]);
+    let plain = generate(&model, &parameters, &[]);
     let empty = TerrainGenerator::default()
         .set_model(model.clone())
         .set_parameters(parameters.clone())
@@ -113,8 +108,8 @@ fn prominence_is_a_peak_on_land_at_the_requested_height() {
     const P: f64 = 10.0;
     let (model, parameters) = model_and_parameters();
 
-    let base_terrain = generate(&model, &parameters, None, &[]);
-    let terrain = generate(&model, &parameters, None, &[Prominence::new(P)]);
+    let base_terrain = generate(&model, &parameters, &[]);
+    let terrain = generate(&model, &parameters, &[Prominence::new(P)]);
 
     let base = base_terrain.elevations();
     let elevations = terrain.elevations();
@@ -173,7 +168,7 @@ fn prominence_is_a_peak_on_land_at_the_requested_height() {
     }
 
     // determinism: generating again places the peak in the same spot
-    let again = generate(&model, &parameters, None, &[Prominence::new(P)]);
+    let again = generate(&model, &parameters, &[Prominence::new(P)]);
     assert_eq!(
         elevations,
         again.elevations(),
@@ -190,8 +185,8 @@ fn multiple_prominences_are_all_respected_at_distinct_peaks() {
     let prominences: Vec<Prominence> = values.iter().map(|&p| Prominence::new(p)).collect();
     let (model, parameters) = model_and_parameters();
 
-    let base_terrain = generate(&model, &parameters, None, &[]);
-    let terrain = generate(&model, &parameters, None, &prominences);
+    let base_terrain = generate(&model, &parameters, &[]);
+    let terrain = generate(&model, &parameters, &prominences);
 
     let base = base_terrain.elevations();
     let elevations = terrain.elevations();
@@ -221,47 +216,6 @@ fn multiple_prominences_are_all_respected_at_distinct_peaks() {
 }
 
 #[test]
-fn prominences_work_alongside_the_coast() {
-    const P: f64 = 10.0;
-    let coast = Coast::new(0.5, 0.3);
-    let (model, parameters) = model_and_parameters();
-
-    // the base terrain with the coast (but without the prominence) is where
-    // "on land" is measured
-    let base_terrain = generate(&model, &parameters, Some(coast), &[]);
-    let terrain = generate(&model, &parameters, Some(coast), &[Prominence::new(P)]);
-
-    let base = base_terrain.elevations();
-    let elevations = terrain.elevations();
-    let sites = terrain.sites();
-    let bump = bumps(base, elevations);
-
-    // the coast is still there: the water sites are untouched
-    for i in 0..base.len() {
-        if base[i] < 0.0 {
-            assert_eq!(bump[i], 0.0, "site {i}: water must stay water");
-        }
-    }
-
-    let summit = find_summit(sites, &bump, P, &[]).expect("the summit bump must be exactly the requested prominence");
-    assert!(
-        (elevations[summit] - base[summit] - P).abs() <= TOL,
-        "the summit must be exactly the requested prominence above its surroundings (got {})",
-        elevations[summit] - base[summit]
-    );
-    // the peak is placed on land (not in the water band)
-    assert!(
-        base[summit] >= 0.0,
-        "the prominence must be placed on land (summit base elevation {})",
-        base[summit]
-    );
-    assert!(
-        is_local_max(&model, elevations, summit),
-        "the summit must be a local maximum of the generated terrain"
-    );
-}
-
-#[test]
 fn invalid_prominences_are_rejected() {
     let (model, parameters) = model_and_parameters();
     for value in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -281,12 +235,8 @@ fn invalid_prominences_are_rejected() {
 fn test_prominences_visual() {
     let (model, parameters) = model_and_parameters();
 
-    let terrain = generate(
-        &model,
-        &parameters,
-        Some(Coast::new(0.5, 0.3)),
-        &[Prominence::new(12.0), Prominence::new(8.0)],
-    );
+    let terrain =
+        generate(&model, &parameters, &[Prominence::new(12.0), Prominence::new(8.0)]);
 
     let sites = terrain.sites();
     let elevations = terrain.elevations();
