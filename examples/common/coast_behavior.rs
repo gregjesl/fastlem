@@ -4,16 +4,34 @@
 //! the classic "coast" map — a water band along the perimeter of the map —
 //! in the region-effects vocabulary, as the example-level counterpart of the
 //! built-in [`Plateau`](fastlem::lem::effects::plateau::Plateau) and
-//! [`Mountain`](fastlem::lem::effects::mountain::Mountain) recipes. It is
-//! built from two regions and two apply-only effects:
+//! [`Mountain`](fastlem::lem::effects::mountain::Mountain) recipes.
+//!
+//! The caller chooses *where* the sea is: a non-empty set of the map's
+//! cardinal sides ([`CoastSides`] — north, east, south and/or west; all four
+//! makes the map an island, none gives no water and the caller skips the
+//! effects). *How far* the beach line (land-water boundary) is from the map
+//! edge is modulated along the chosen sides by seeded low-frequency fBm,
+//! bounded between a minimum and a maximum distance, both as fractions of
+//! the map's smallest dimension: at perimeter position `t` the band depth is
+//! `D(t) = min + (max − min) × variation × fbm(t)` (see [`band_at`]). The
+//! depth is a function of a **shared perimeter coordinate** `t` around the
+//! map's bounding box, so adjacent chosen sides agree at their corner and
+//! the shoreline is continuous around it. With `min = max` (or
+//! `variation = 0`) the beach line is straight, at exactly the constant
+//! depth `min` — the classic constant-width band.
+//!
+//! Distances are axis-aligned: a site's distance to the sea is the minimum
+//! of its axis-aligned distances to the chosen sides (e.g.
+//! `min(max.y − y, x − min.x)` for north + east), so "distance from the
+//! edge" is unambiguous and there is no end-cap geometry.
+//!
+//! The recipe is built from two regions and two apply-only effects:
 //!
 //!  - [`water_region`] — the *where* of the water (a [`Region`]): the sites
-//!    within `depth × min(w, h)` Euclidean distance of a contiguous
-//!    perimeter arc of length `width ×` perimeter (seeded start), around the
-//!    bounding box of the sites;
+//!    closer than the local band depth to the nearest chosen side;
 //!  - [`beach_region`] — the *where* of the shoreline (a [`Region`]): the
-//!    band of sites between the beach line and one more band depth inland,
-//!    along the same seeded arc;
+//!    band of sites between one and two local band depths from the nearest
+//!    chosen side;
 //!  - [`CoastBehavior`] — the *what* on the water region (an apply-only
 //!    [`RegionEffect`]): every water site is set to the water floor, which
 //!    slopes linearly from sea level at the beach line down to its deepest
@@ -23,18 +41,19 @@
 //!    one band depth inland (a smoothstep), so the water blends into the
 //!    land instead of meeting it in a cliff.
 //!
-//! Together the two effects reproduce the old core coast exactly: the water
-//! is the band itself (a single connected component, never extending beyond
-//! it), the land outside it is bit-identical, and the shore is a smooth
-//! ramp. The band's location is seeded (the old core coast's seed), so the
-//! recipe is deterministic: the same model and parameters always give the
-//! same water.
+//! Together the two effects shape the map exactly as the classic coast: the
+//! water is the band itself (a single connected component, never extending
+//! beyond it), the land outside it is bit-identical, and the shore is a
+//! smooth ramp. The recipe's only randomness is the fixed-seed noise of the
+//! beach line ([`COAST_NOISE_SEED`]), so it is deterministic: the same
+//! model and parameters always give the same water, and the water's
+//! *location* depends only on the chosen sides — not on any seed.
 //!
 //! Usage (see `examples/coast.rs`):
 //!
 //! ```rust,ignore
-//! let water = water_region(&model, 0.5, 0.3).unwrap();
-//! let beach = beach_region(&model, 0.5, 0.3).unwrap();
+//! let water = water_region(&model, CoastSides::NORTH | CoastSides::EAST, 0.1, 0.5, 1.0).unwrap();
+//! let beach = beach_region(&model, CoastSides::NORTH | CoastSides::EAST, 0.1, 0.5, 1.0).unwrap();
 //! let terrain = TerrainGenerator::default()
 //!     .set_model(model)
 //!     .set_parameters(parameters)
@@ -53,14 +72,57 @@ use fastlem::core::traits::Model;
 use fastlem::core::units::Elevation;
 use fastlem::core::units::Length;
 use fastlem::models::surface::{model::TerrainModel2D, sites::Site2D};
-use rand::{rngs::StdRng, Rng, SeedableRng};
+use noise::{NoiseFn, Perlin};
+use std::f64::consts::PI;
 use terrain_graph::edge_attributed_undirected::EdgeAttributedUndirectedGraph;
 
-/// The seed of the RNG that picks the start of the coastline arc.
-///
-/// Kept fixed — the old core coast's seed, so the water band lands where the
-/// core coast used to — for reproducible generations.
-pub const COAST_RNG_SEED: u64 = 0x636F617374; // "coast"
+/// Which sides of the map have sea: any non-empty subset of the cardinal
+/// sides of the map's bounding box (all four → an island, none → no water,
+/// the caller skips the effects).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoastSides(u8);
+
+impl CoastSides {
+    /// The north side (the top edge of the map).
+    pub const NORTH: CoastSides = CoastSides(1 << 0);
+    /// The east side (the right edge of the map).
+    pub const EAST: CoastSides = CoastSides(1 << 1);
+    /// The south side (the bottom edge of the map).
+    pub const SOUTH: CoastSides = CoastSides(1 << 2);
+    /// The west side (the left edge of the map).
+    pub const WEST: CoastSides = CoastSides(1 << 3);
+    /// No side: no water.
+    pub const NONE: CoastSides = CoastSides(0);
+    /// All four sides: the map is an island.
+    pub const ALL: CoastSides = CoastSides(0b1111);
+
+    /// Whether `side` is part of this set.
+    pub fn contains(self, side: CoastSides) -> bool {
+        (self.0 & side.0) != 0
+    }
+
+    /// Whether this set is empty (no side has sea).
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The union of two side sets.
+    pub const fn union(self, other: CoastSides) -> CoastSides {
+        CoastSides(self.0 | other.0)
+    }
+}
+
+impl std::ops::BitOr for CoastSides {
+    type Output = CoastSides;
+
+    fn bitor(self, rhs: CoastSides) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+/// The seed of the Perlin noise that undulates the beach line (kept fixed,
+/// the crate's fixed-seed convention — for reproducible generations).
+pub const COAST_NOISE_SEED: u32 = 0x736561; // "sea"
 
 /// The water-floor slope: the deepest point of the water floor sits
 /// `WATER_DEPTH_SCALE ×` the largest positive pre-apply elevation below sea
@@ -69,26 +131,44 @@ pub const COAST_RNG_SEED: u64 = 0x636F617374; // "coast"
 pub const WATER_DEPTH_SCALE: f64 = 0.5;
 
 /// The *where* of the water: the region of the water band, i.e. the sites
-/// within `depth × min(w, h)` Euclidean distance of a contiguous perimeter
-/// arc of length `width ×` perimeter, around the bounding box of the sites.
+/// closer than the local band depth to the nearest chosen side, around the
+/// bounding box of the sites.
 ///
-/// `width` is the fraction of the perimeter that is water (`0` → the whole
-/// map is land, `1` → an island) and `depth` is how far the beach line
-/// (land-water boundary) is from the map edge, as a fraction of the map's
-/// smallest dimension. Both must be finite numbers in `[0, 1]` (the callers
-/// in the examples pass constants and validate them); when either is `0`
-/// there is no band and [RegionError::Empty] is returned (the caller should
-/// then skip the effect). The arc's start is seeded ([`COAST_RNG_SEED`]),
-/// so the result is deterministic for a given model.
-pub fn water_region(model: &TerrainModel2D, width: f64, depth: f64) -> Result<Region, RegionError> {
-    // the band: the sites closer than one depth to the arc
-    let Some((segments, band_depth)) = arc_geometry(model, width, depth) else {
-        return Err(RegionError::Empty); // no band: the whole map is land
+/// `sides` is the set of cardinal sides that have sea (any non-empty
+/// subset; [`CoastSides::ALL`] → an island). `min_depth` and `max_depth`
+/// are the nearest and farthest the beach line (land-water boundary) may
+/// sit from the map edge, as fractions of the map's smallest dimension
+/// (`0 < min_depth ≤ max_depth ≤ 1`), and `variation` (in `[0, 1]`) is how
+/// much of the `[min_depth, max_depth]` range the beach line actually uses:
+/// at perimeter position `t` the band depth is
+/// `D(t) = min_depth + (max_depth − min_depth) × variation × fbm(t)` (the
+/// seeded low-frequency fBm of [`band_at`]). `variation = 0` (or
+/// `min_depth = max_depth`) gives a straight band at exactly `min_depth` —
+/// the classic constant-depth coast.
+///
+/// The parameters are validated with plain checks (the callers in the
+/// examples pass constants); [`CoastSides::NONE`] gives no band and
+/// [RegionError::Empty] is returned (the caller should then skip the
+/// effect). The result is deterministic for a given model and parameters.
+pub fn water_region(
+    model: &TerrainModel2D,
+    sides: CoastSides,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
+) -> Result<Region, RegionError> {
+    // the band: the sites closer than the local depth to the nearest
+    // chosen side
+    let Some(geom) = CoastGeometry::new(model, sides, min_depth, max_depth, variation) else {
+        return Err(RegionError::Empty); // no water: the whole map is land
     };
     let mask = model
         .sites()
         .iter()
-        .map(|site| distance_to_arc(site, &segments) < band_depth)
+        .map(|site| {
+            let (dist, depth) = geom.distance_and_depth(site);
+            dist < depth
+        })
         .collect::<Vec<bool>>();
 
     let region = Region::from_mask(&mask)?;
@@ -98,25 +178,31 @@ pub fn water_region(model: &TerrainModel2D, width: f64, depth: f64) -> Result<Re
 }
 
 /// The *where* of the shoreline: the beach band, i.e. the sites between one
-/// and two band depths (`depth × min(w, h)`) from the same seeded perimeter
-/// arc as [`water_region`].
+/// and two local band depths from the nearest chosen side (the same sides
+/// and parameters as the paired [`water_region`]).
 ///
 /// [`BeachRamp`] shapes this band into the smooth transition between the
 /// water and the land; it is disjoint from the water region, so the two
-/// effects can be applied in either order. The same validation, seeding and
+/// effects can be applied in either order. The same validation and
 /// [RegionError::Empty] convention as [`water_region`] apply.
-pub fn beach_region(model: &TerrainModel2D, width: f64, depth: f64) -> Result<Region, RegionError> {
-    // the beach band: the sites at least one and less than two depths from
-    // the arc
-    let Some((segments, band_depth)) = arc_geometry(model, width, depth) else {
+pub fn beach_region(
+    model: &TerrainModel2D,
+    sides: CoastSides,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
+) -> Result<Region, RegionError> {
+    // the beach band: the sites at least one and less than two local
+    // depths from the nearest chosen side
+    let Some(geom) = CoastGeometry::new(model, sides, min_depth, max_depth, variation) else {
         return Err(RegionError::Empty); // no band
     };
     let mask = model
         .sites()
         .iter()
         .map(|site| {
-            let dist = distance_to_arc(site, &segments);
-            dist >= band_depth && dist < 2.0 * band_depth
+            let (dist, depth) = geom.distance_and_depth(site);
+            dist >= depth && dist < 2.0 * depth
         })
         .collect::<Vec<bool>>();
 
@@ -125,6 +211,29 @@ pub fn beach_region(model: &TerrainModel2D, width: f64, depth: f64) -> Result<Re
     // graph (the ring around the water band)
     region.check(model.num(), model.graph())?;
     Ok(region)
+}
+
+/// The pair the band builders compare, exposed for callers that want to
+/// verify the recipe (the asserts in `examples/coast.rs`): the site's
+/// distance to the sea (in map units, the minimum of the axis-aligned
+/// distances to the chosen sides) and the local band depth at the site's
+/// position on the shared perimeter coordinate (in map units,
+/// `D(t) × min(w, h)` with [`water_region`]'s formula).
+///
+/// The same validation as the builders applies (plain checks; the
+/// geometry must exist, i.e. at least one side is chosen).
+#[allow(dead_code)] // used by examples/coast.rs, not by every includer
+pub fn band_at(
+    model: &TerrainModel2D,
+    sides: CoastSides,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
+    site: &Site2D,
+) -> (f64, f64) {
+    let geom = CoastGeometry::new(model, sides, min_depth, max_depth, variation)
+        .expect("the coastline recipe: at least one side must be chosen");
+    geom.distance_and_depth(site)
 }
 
 /// The *what* of the coastline: an apply-only [`RegionEffect`] that sets the
@@ -247,129 +356,130 @@ impl RegionEffect for BeachRamp {
     }
 }
 
-/// The seeded perimeter-arc geometry shared by [`water_region`] and
-/// [`beach_region`]: the arc's straight segments along the box edges and the
-/// band depth in map units. `None` when there is no band (the callers turn
-/// that into [RegionError::Empty]).
-fn arc_geometry(
-    model: &TerrainModel2D,
-    width: f64,
-    depth: f64,
-) -> Option<(Vec<(Site2D, Site2D)>, f64)> {
-    assert!(
-        width.is_finite() && depth.is_finite() && (0.0..=1.0).contains(&width) && (0.0..=1.0).contains(&depth),
-        "the coastline recipe: width and depth must be finite numbers in [0, 1] (got {width}, {depth})"
-    );
-
-    // no band: the whole map is land
-    if width <= 0.0 || depth <= 0.0 {
-        return None;
-    }
-
-    let (min, max) = (model.bound_min(), model.bound_max());
-    let (w, h) = (max.x - min.x, max.y - min.y);
-    if w <= 0.0 || h <= 0.0 {
-        return None;
-    }
-
-    // how far the beach line (land-water boundary) is from the map edge
-    let band_depth = depth * w.min(h);
-    if band_depth <= 0.0 {
-        return None;
-    }
-
-    // a contiguous arc of the perimeter, at a seeded (reproducible) start
-    let perimeter = 2.0 * (w + h);
-    let arc_length = width * perimeter;
-    let mut rng = StdRng::seed_from_u64(COAST_RNG_SEED);
-    let start = rng.gen_range(0.0..perimeter);
-    let segments = perimeter_arc_segments(min, max, start, arc_length);
-
-    Some((segments, band_depth))
-}
-
-/// The Euclidean distance from a site to the arc (the minimum over its
-/// segments).
-fn distance_to_arc(site: &Site2D, segments: &[(Site2D, Site2D)]) -> f64 {
-    segments
-        .iter()
-        .fold(f64::INFINITY, |d, &(a, b)| d.min(distance_to_segment(site, &a, &b)))
-}
-
-/// The Euclidean distance from a point to a line segment.
-fn distance_to_segment(p: &Site2D, a: &Site2D, b: &Site2D) -> f64 {
-    let abx = b.x - a.x;
-    let aby = b.y - a.y;
-    let len2 = abx * abx + aby * aby;
-    let t = if len2 > 0.0 {
-        ((p.x - a.x) * abx + (p.y - a.y) * aby) / len2
-    } else {
-        0.0
-    }
-    .clamp(0.0, 1.0);
-    let dx = p.x - (a.x + t * abx);
-    let dy = p.y - (a.y + t * aby);
-    (dx * dx + dy * dy).sqrt()
-}
-
-/// The point on the perimeter of the bounding box at the arc-length position
-/// `s` (starting at `min` and going along the bottom, right, top and left
-/// edges).
-fn perimeter_point(min: Site2D, max: Site2D, perimeter: f64, s: f64) -> Site2D {
-    let w = max.x - min.x;
-    let h = max.y - min.y;
-    let s = s.rem_euclid(perimeter);
-    if s <= w {
-        Site2D::new(min.x + s, min.y)
-    } else if s <= w + h {
-        Site2D::new(max.x, min.y + (s - w))
-    } else if s <= 2.0 * w + h {
-        Site2D::new(max.x - (s - w - h), max.y)
-    } else {
-        Site2D::new(min.x, max.y - (s - 2.0 * w - h))
-    }
-}
-
-/// A contiguous arc of the perimeter, from `start` for `length`, decomposed
-/// into at most four straight segments along the box edges.
-///
-/// The rounded end caps of the bands fall out of the distance to these
-/// segments: points near a cap center are closer to the cap's corner point
-/// than to the edge line, so each band bends around it.
-fn perimeter_arc_segments(
+/// The shared geometry of the recipe: the map's bounding box, the chosen
+/// sides and the band parameters (depths as fractions of the box's smallest
+/// dimension).
+struct CoastGeometry {
+    sides: CoastSides,
     min: Site2D,
     max: Site2D,
-    start: f64,
-    length: f64,
-) -> Vec<(Site2D, Site2D)> {
-    let w = max.x - min.x;
-    let h = max.y - min.y;
-    let perimeter = 2.0 * (w + h);
-    let corner_offsets = [0.0, w, w + h, 2.0 * w + h];
-    let eps = 1e-12;
+    w: f64,
+    h: f64,
+    min_dim: f64,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
+    perlin: Perlin,
+}
 
-    let mut segments = Vec::new();
-    let mut s = start;
-    let end = (start + length).min(start + perimeter);
-    while s < end - eps {
-        let lap = (s / perimeter).floor();
-        // the arc is at most one lap long, so the next corner is in the
-        // current lap or the next one
-        let mut next_corner = f64::INFINITY;
-        for lap in [lap, lap + 1.0] {
-            for &c in &corner_offsets {
-                let pos = c + lap * perimeter;
-                if pos > s + eps {
-                    next_corner = next_corner.min(pos);
-                }
+impl CoastGeometry {
+    /// Build the geometry, validating the parameters with plain checks
+    /// (the callers in the examples pass constants). `None` when there is
+    /// no band (the callers turn that into [RegionError::Empty]).
+    fn new(
+        model: &TerrainModel2D,
+        sides: CoastSides,
+        min_depth: f64,
+        max_depth: f64,
+        variation: f64,
+    ) -> Option<Self> {
+        assert!(
+            min_depth.is_finite()
+                && max_depth.is_finite()
+                && variation.is_finite()
+                && min_depth > 0.0
+                && max_depth <= 1.0
+                && min_depth <= max_depth
+                && variation >= 0.0
+                && variation <= 1.0,
+            "the coastline recipe: min_depth, max_depth and variation must be finite, with 0 < min_depth <= max_depth <= 1 and 0 <= variation <= 1 (got {min_depth}, {max_depth}, {variation})"
+        );
+
+        // no side has sea: the whole map is land
+        if sides.is_empty() {
+            return None;
+        }
+
+        let (min, max) = (model.bound_min(), model.bound_max());
+        let (w, h) = (max.x - min.x, max.y - min.y);
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+
+        Some(Self {
+            sides,
+            min,
+            max,
+            w,
+            h,
+            min_dim: w.min(h),
+            min_depth,
+            max_depth,
+            variation,
+            perlin: Perlin::new(COAST_NOISE_SEED),
+        })
+    }
+
+    /// The site's distance to the sea (in map units: the minimum of the
+    /// axis-aligned distances to the chosen sides) and the local band depth
+    /// (in map units: `D(t) × min(w, h)` at the site's position on the
+    /// shared perimeter coordinate).
+    fn distance_and_depth(&self, site: &Site2D) -> (f64, f64) {
+        // the nearest chosen side (a fixed order, so distance ties are
+        // deterministic) and the arc-length position s of the site's foot
+        // on that side, going around the box from the southwest corner
+        // along south, east, north and west
+        let mut dist = f64::INFINITY;
+        let mut s = 0.0;
+        if self.sides.contains(CoastSides::NORTH) {
+            let d = self.max.y - site.y;
+            if d < dist {
+                dist = d;
+                s = self.w + self.h + (self.max.x - site.x);
             }
         }
-        let cut = next_corner.min(end);
-        segments.push((
-            perimeter_point(min, max, perimeter, s),
-            perimeter_point(min, max, perimeter, cut),
-        ));
-        s = cut;
+        if self.sides.contains(CoastSides::EAST) {
+            let d = self.max.x - site.x;
+            if d < dist {
+                dist = d;
+                s = self.w + (site.y - self.min.y);
+            }
+        }
+        if self.sides.contains(CoastSides::SOUTH) {
+            let d = site.y - self.min.y;
+            if d < dist {
+                dist = d;
+                s = site.x - self.min.x;
+            }
+        }
+        if self.sides.contains(CoastSides::WEST) {
+            let d = site.x - self.min.x;
+            if d < dist {
+                dist = d;
+                s = 2.0 * self.w + self.h + (self.max.y - site.y);
+            }
+        }
+
+        // the shared perimeter coordinate, normalized to [0, 1)
+        let t = (s / (2.0 * (self.w + self.h))).rem_euclid(1.0);
+        let f = self.fbm(t); // the [0, 1] depth factor at t
+        let depth =
+            (self.min_depth + (self.max_depth - self.min_depth) * self.variation * f)
+                * self.min_dim;
+        (dist, depth)
     }
-    segments
+
+    /// The seeded fBm in `[0, 1]` along the shared perimeter coordinate:
+    /// two octaves of Perlin ([`COAST_NOISE_SEED`]) sampled around a circle
+    /// with three base cycles around the full perimeter (the second octave
+    /// doubles the frequency), which makes the signal exactly periodic in
+    /// `t` — so the shoreline is continuous at the corners, where adjacent
+    /// chosen sides meet.
+    fn fbm(&self, t: f64) -> f64 {
+        let angle = 3.0 * 2.0 * PI * t;
+        let n0 = self.perlin.get([0.5 * angle.cos(), 0.5 * angle.sin()]);
+        let n1 = self.perlin.get([0.5 * (2.0 * angle).cos(), 0.5 * (2.0 * angle).sin()]);
+        // the octaves (amplitudes 1 and 0.5, normalized by 1.5) in [0, 1]
+        0.5 + 0.5 * (n0 + 0.5 * n1) / 1.5
+    }
 }

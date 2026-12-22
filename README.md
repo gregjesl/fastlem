@@ -69,17 +69,18 @@ The stream power exponent can also be configured per generator with `TerrainGene
 
 ### Water at the edge of the map
 
-By default the generated map is a pure land map. Water at the edge of the map is provided as an example-owned recipe built on region effects (rather than as core API): `examples/common/coast_behavior.rs` builds a contiguous arc of the map's perimeter and exposes the region builders and two `RegionEffect`s — `water_region` / `beach_region` and `CoastBehavior` (the water band) / `BeachRamp` (the smooth shoreline ramp). The recipe's parameters mirror the former core coast:
+By default the generated map is a pure land map. Water at the edge of the map is provided as an example-owned recipe built on region effects (rather than as core API): `examples/common/coast_behavior.rs` exposes the region builders and two `RegionEffect`s — `water_region` / `beach_region` and `CoastBehavior` (the water band) / `BeachRamp` (the smooth shoreline ramp). The caller chooses *which sides* of the map have sea, and *how far* the beach line is from the edge:
 
- - **width** is the fraction of the map's perimeter that is water, in the range `(0, 1]`. The water is a *contiguous* arc of the perimeter, whose location is randomized (with a fixed seed, so it is reproducible). `0` produces a pure land map, `1` makes an island.
- - **depth** is how far the beach (the land-water boundary) is from the edge of the map, in the range `[0, 1]`, as a fraction of the map's smallest dimension. It must be positive when `width` is.
+ - **sides** is the set of cardinal sides of the map's bounding box that have sea: any non-empty subset of `CoastSides::NORTH`, `CoastSides::EAST`, `CoastSides::SOUTH`, `CoastSides::WEST` (e.g. `CoastSides::NORTH | CoastSides::EAST`). All four sides (`CoastSides::ALL`) makes the map an island; no sides (`CoastSides::NONE`) produces a pure land map, and the caller skips the effects.
+ - **min_depth** and **max_depth** are the nearest and farthest the beach (the land-water boundary) may sit from the edge of the map, as fractions of the map's smallest dimension: `0 < min_depth ≤ max_depth ≤ 1`.
+ - **variation** (in `[0, 1]`) is how much of the `[min_depth, max_depth]` range the beach line actually uses: at position `t` along the map's perimeter the band depth is `min_depth + (max_depth − min_depth) × variation × fbm(t)`, where `fbm` is seeded low-frequency noise (fixed seed, so it is reproducible). `variation = 0` (or `min_depth = max_depth`) gives a straight band sitting at exactly `min_depth`.
 
-Water is below sea level (elevation `0`), fills the band between the map edge and the beach line, and slopes down from the beach line toward the map edge; the shoreline is ramped smoothly to sea level, and outside the water and beach bands the elevations are left as generated. The recipe is deterministic (fixed seed, no RNG handed to the effects).
+Water is below sea level (elevation `0`), fills the band between the map edge and the beach line, and slopes down from the beach line toward the map edge; the shoreline is ramped smoothly to sea level, and outside the water and beach bands the elevations are left as generated. The recipe is deterministic (fixed-seed noise, no RNG handed to the effects), and the water's *location* depends only on the chosen sides — not on any seed.
 
 ```rust
 // the edge-water recipe from examples/common/coast_behavior.rs
-let water = water_region(&model, 0.5, 0.3).unwrap(); // water covering half the perimeter
-let beach = beach_region(&model, 0.5, 0.3).unwrap(); // the shoreline band
+let water = water_region(&model, CoastSides::NORTH | CoastSides::EAST, 0.1, 0.5, 1.0).unwrap(); // water along two adjacent sides
+let beach = beach_region(&model, CoastSides::NORTH | CoastSides::EAST, 0.1, 0.5, 1.0).unwrap(); // the shoreline band
 let terrain = TerrainGenerator::default()
     .set_model(model)
     .set_parameters(

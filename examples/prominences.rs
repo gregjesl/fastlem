@@ -13,7 +13,7 @@ use fastlem::models::surface::{
 
 #[path = "common/coast_behavior.rs"]
 mod coast_behavior;
-use coast_behavior::{BeachRamp, CoastBehavior, beach_region, water_region};
+use coast_behavior::{BeachRamp, CoastBehavior, CoastSides, beach_region, water_region};
 
 extern crate fastlem;
 
@@ -37,14 +37,18 @@ fn main() {
         .map(|_| TopographicalParameters::default().set_erodibility(1.0))
         .collect::<Vec<_>>();
 
-    // Three maps: pure land, a partial coast, and an island — each with a
-    // few mountain peaks (the requested height of each peak above the
-    // surrounding terrain)
-    let maps: [(&str, f64, f64, Vec<Prominence>); 3] = [
+    // Three maps: pure land, a partial coast (two adjacent sides, the beach
+    // line undulating between 20% and 50% of the smallest map dimension from
+    // the edge), and an island (all four sides, straight constant depth) —
+    // each with a few mountain peaks (the requested height of each peak
+    // above the surrounding terrain)
+    let maps: [(&str, CoastSides, f64, f64, f64, Vec<Prominence>); 3] = [
         (
             "images/out/prominences/prominences_land.png",
-            0.0,
+            CoastSides::NONE,
             0.3,
+            0.3,
+            0.0,
             vec![
                 Prominence::new(12.0),
                 Prominence::new(8.0),
@@ -53,26 +57,31 @@ fn main() {
         ),
         (
             "images/out/prominences/prominences_coast.png",
+            CoastSides::NORTH | CoastSides::WEST,
+            0.1,
             0.5,
-            0.3,
+            1.0,
             vec![Prominence::new(12.0), Prominence::new(6.0)],
         ),
         (
             "images/out/prominences/prominences_island.png",
-            1.0,
+            CoastSides::ALL,
             0.3,
+            0.3,
+            0.0,
             vec![Prominence::new(10.0), Prominence::new(7.0)],
         ),
     ];
 
-    for (file, width, depth, prominences) in maps {
-        let terrain = generate_map(&model, &parameters, width, depth, &prominences);
+    for (file, sides, min_depth, max_depth, variation, prominences) in maps {
+        let terrain =
+            generate_map(&model, &parameters, sides, min_depth, max_depth, variation, &prominences);
         render(&terrain, file, bound_min, bound_max);
         println!("saved {file}");
     }
 }
 
-/// Build one map with the coastline recipe (when `width > 0`) and the given
+/// Build one map with the coastline recipe (when some side has sea) and the given
 /// peaks as `Mountain` region effects — the two-pass flow:
 ///
 ///  - **pass 1**: the plain base map with the coastline recipe
@@ -92,20 +101,26 @@ fn main() {
 fn generate_map(
     model: &TerrainModel2D,
     parameters: &[TopographicalParameters],
-    width: f64,
-    depth: f64,
+    sides: CoastSides,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
     prominences: &[Prominence],
 ) -> Terrain2D {
     // pass 1: the base map with the coastline recipe (a pure land map when
-    // the width is 0)
-    let water = if width > 0.0 {
-        Some(water_region(model, width, depth).unwrap())
-    } else {
+    // no side has sea)
+    let water = if sides.is_empty() {
         None
+    } else {
+        Some(
+            water_region(model, sides, min_depth, max_depth, variation)
+                .unwrap(),
+        )
     };
-    let beach = water
-        .as_ref()
-        .map(|_| beach_region(model, width, depth).unwrap());
+    let beach = water.as_ref().map(|_| {
+        beach_region(model, sides, min_depth, max_depth, variation)
+            .unwrap()
+    });
     let pass1_terrain = generate(model, parameters, water.as_ref(), beach.as_ref(), &[]);
     let pass1 = pass1_terrain.elevations().to_vec();
 

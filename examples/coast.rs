@@ -10,7 +10,7 @@ use fastlem::models::surface::{
 
 #[path = "common/coast_behavior.rs"]
 mod coast_behavior;
-use coast_behavior::{BeachRamp, CoastBehavior, beach_region, water_region};
+use coast_behavior::{BeachRamp, CoastBehavior, CoastSides, band_at, beach_region, water_region};
 
 extern crate fastlem;
 
@@ -43,25 +43,40 @@ fn main() {
         .map(|_| TopographicalParameters::default().set_erodibility(1.0))
         .collect::<Vec<_>>();
 
-    // width 0 → no water region: the "no water" map is the plain base map
-    // itself (skipping the effects is what makes it bit-identical to the base)
+    // no side has sea → no water region: the "no water" map is the plain
+    // base map itself (skipping the effects is what makes it bit-identical
+    // to the base)
     assert_eq!(
-        water_region(&model, 0.0, 0.3),
+        water_region(&model, CoastSides::NONE, 0.3, 0.3, 0.0),
         Err(RegionError::Empty),
-        "width 0 must not build a water region"
+        "no sides must not build a water region"
     );
     assert_eq!(
-        beach_region(&model, 0.0, 0.3),
+        beach_region(&model, CoastSides::NONE, 0.3, 0.3, 0.0),
         Err(RegionError::Empty),
-        "width 0 must not build a beach region"
+        "no sides must not build a beach region"
     );
     let base = generate(&model, &parameters, None, None);
     render(&base, "images/out/coast/coast_none.png", bound_min, bound_max);
     println!("saved images/out/coast/coast_none.png (the plain base map)");
 
-    // a partial coast: water along half the perimeter
-    let partial_water = water_region(&model, 0.5, 0.3).unwrap();
-    let partial_beach = beach_region(&model, 0.5, 0.3).unwrap();
+    // a partial coast: water along two adjacent sides, with a beach line
+    // that undulates between 10% and 50% of the smallest map dimension
+    // from the edge (the variable-coast preview)
+    let partial_sides = CoastSides::NORTH | CoastSides::EAST;
+    let partial_min = 0.1_f64;
+    let partial_max = 0.5_f64;
+    let partial_variation = 1.0_f64;
+    let partial_water =
+        water_region(&model, partial_sides, partial_min, partial_max, partial_variation).unwrap();
+    let partial_beach = beach_region(
+        &model,
+        partial_sides,
+        partial_min,
+        partial_max,
+        partial_variation,
+    )
+    .unwrap();
     let partial = generate(&model, &parameters, Some(&partial_water), Some(&partial_beach));
     check(
         &model,
@@ -71,12 +86,29 @@ fn main() {
         Some(&partial_beach),
         &Shape::Partial,
     );
+    check_variable(
+        &model,
+        &partial_water,
+        &partial_beach,
+        partial_sides,
+        partial_min,
+        partial_max,
+        partial_variation,
+    );
     render(&partial, "images/out/coast/coast_partial.png", bound_min, bound_max);
     println!("saved images/out/coast/coast_partial.png");
 
-    // an island: water along the whole perimeter
-    let island_water = water_region(&model, 1.0, 0.3).unwrap();
-    let island_beach = beach_region(&model, 1.0, 0.3).unwrap();
+    // an island: water along all four sides, with the same variable beach
+    // line (min 0.05 / max 0.3 / variation 1.0) — a shallower band, so the
+    // island itself is large
+    let island_sides = CoastSides::ALL;
+    let island_min = 0.05_f64;
+    let island_max = 0.3_f64;
+    let island_variation = 1.0_f64;
+    let island_water =
+        water_region(&model, island_sides, island_min, island_max, island_variation).unwrap();
+    let island_beach =
+        beach_region(&model, island_sides, island_min, island_max, island_variation).unwrap();
     let island = generate(&model, &parameters, Some(&island_water), Some(&island_beach));
     check(
         &model,
@@ -84,13 +116,33 @@ fn main() {
         &island,
         Some(&island_water),
         Some(&island_beach),
-        &Shape::Island { depth: 0.3 * 100.0 },
+        // the land stays at least min_depth × min(map dims) from the
+        // boundary (the local band depth never drops below it)
+        &Shape::Island { depth: island_min * min_map_dim(&model) },
+    );
+    check_variable(
+        &model,
+        &island_water,
+        &island_beach,
+        island_sides,
+        island_min,
+        island_max,
+        island_variation,
     );
     render(&island, "images/out/coast/coast_island.png", bound_min, bound_max);
     println!("saved images/out/coast/coast_island.png");
 
-    // determinism: the recipe is deterministic (seeded regions, no RNG in the
-    // effects), so a second generation is bit-identical
+    // the straight special case (min = max, variation = 0) keeps its exact
+    // constant-depth contract — checked on the straight regions directly
+    // (the assert is about the recipe's geometry, no generation needed)
+    let straight_depth = 0.3_f64;
+    let straight_water = water_region(&model, island_sides, straight_depth, straight_depth, 0.0).unwrap();
+    let straight_beach = beach_region(&model, island_sides, straight_depth, straight_depth, 0.0).unwrap();
+    check_straight(&model, &straight_water, &straight_beach, island_sides, straight_depth);
+
+    // determinism: the recipe is deterministic (fixed-seed noise in the
+    // regions, no RNG in the effects), so a second generation is
+    // bit-identical
     let partial_again = generate(&model, &parameters, Some(&partial_water), Some(&partial_beach));
     assert_eq!(
         partial.elevations(),
@@ -98,6 +150,95 @@ fn main() {
         "the coastline recipe must be deterministic"
     );
     println!("determinism: two generations are bit-identical");
+}
+
+/// The variable-coast contract: the beach line's distance from the map edge
+/// stays within `[min_depth, max_depth]` (as a fraction of the smallest map
+/// dimension) at every site, the water is exactly the set of sites closer
+/// than the local depth `D(t)` to the nearest chosen side (the beach, the
+/// next band), and the line really undulates (the local depth profile is
+/// not constant) when `variation > 0`.
+fn check_variable(
+    model: &TerrainModel2D,
+    water: &Region,
+    beach: &Region,
+    sides: CoastSides,
+    min_depth: f64,
+    max_depth: f64,
+    variation: f64,
+) {
+    let min_dim = min_map_dim(model);
+    let min_units = min_depth * min_dim;
+    let max_units = max_depth * min_dim;
+
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for i in 0..model.num() {
+        let (dist, depth) =
+            band_at(model, sides, min_depth, max_depth, variation, &model.sites()[i]);
+        assert!(
+            min_units <= depth && depth <= max_units,
+            "site {i}: the local band depth {depth} must stay within [{min_units}, {max_units}]"
+        );
+        assert!(
+            water.contains(i) == (dist < depth),
+            "site {i}: the water must be exactly the sites closer than the local depth to the nearest chosen side"
+        );
+        assert!(
+            beach.contains(i) == (dist >= depth && dist < 2.0 * depth),
+            "site {i}: the beach must be exactly the sites between one and two local depths"
+        );
+        lo = lo.min(depth);
+        hi = hi.max(depth);
+    }
+    if variation > 0.0 && min_depth < max_depth {
+        assert!(
+            hi - lo > 1.0,
+            "the beach line must actually undulate (the local depth spans only {lo}..{hi})"
+        );
+    }
+    println!(
+        "variable coast: the beach line undulates between {lo:.1} and {hi:.1} units from the edge"
+    );
+}
+
+/// The map's smallest dimension (the depths' unit).
+fn min_map_dim(model: &TerrainModel2D) -> f64 {
+    let (min, max) = (model.bound_min(), model.bound_max());
+    (max.x - min.x).min(max.y - min.y)
+}
+
+/// The straight special case: with `min_depth = max_depth` (or
+/// `variation = 0`) the band is at exactly the constant depth — the local
+/// depth equals `depth × min(w, h)` at every site, and the water is exactly
+/// the sites within that constant distance of the nearest chosen side (the
+/// beach, the next band).
+fn check_straight(
+    model: &TerrainModel2D,
+    water: &Region,
+    beach: &Region,
+    sides: CoastSides,
+    depth: f64,
+) {
+    let min_dim = min_map_dim(model);
+    let depth_units = depth * min_dim;
+
+    for i in 0..model.num() {
+        let (dist, local) = band_at(model, sides, depth, depth, 0.0, &model.sites()[i]);
+        assert_eq!(
+            local, depth_units,
+            "site {i}: the local band depth must be exactly the constant depth"
+        );
+        assert!(
+            water.contains(i) == (dist < depth_units),
+            "site {i}: the water must be exactly the sites within the constant depth of the nearest chosen side"
+        );
+        assert!(
+            beach.contains(i) == (dist >= depth_units && dist < 2.0 * depth_units),
+            "site {i}: the beach must be exactly the next constant band"
+        );
+    }
+    println!("straight coast: the band sits at exactly {depth_units:.1} units from the edge");
 }
 
 /// Generate the terrain with the coastline recipe (skipped when `water` is

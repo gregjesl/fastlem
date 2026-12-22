@@ -54,12 +54,17 @@ Pipeline: **sites → model → parameters → simulation loop → terrain**
      the surrounding terrain. Water sites are skipped, so water stays water.
    - **Edge water is not a core step**: water at the edge of the map is an
      example-owned region-effect recipe (`examples/common/coast_behavior.rs`,
-     see §3): a contiguous arc of the map perimeter (length `width × perimeter`,
-     seeded-random start) — the band of width `depth × min(map dims)` inside it
-     becomes water (elevation < 0, sea level is 0, sloping down toward the map
-     edge) and the shoreline is ramped smoothly to sea level. `width = 0` →
-     pure land, `width = 1` → island. The final water is queryable from core
-     via `Terrain2D::water_region()`.
+     see §3): the caller chooses which cardinal **sides** of the map have sea
+     (`CoastSides`, a non-empty subset of north/east/south/west — all four →
+     island, none → the caller skips the effects); the band between the map
+     edge and the beach line becomes water (elevation < 0, sea level is 0,
+     sloping down toward the map edge) and the shoreline is ramped smoothly to
+     sea level. The beach line's distance from the edge is modulated along the
+     chosen sides by seeded low-frequency fBm (a shared perimeter coordinate,
+     continuous at the corners) between `min_depth × min(map dims)` and
+     `max_depth × min(map dims)`; `min = max` (or `variation = 0`) → a
+     straight band at exactly `min_depth`. The final water is queryable from
+     core via `Terrain2D::water_region()`.
 
 Algorithm references (full citations in the root README):
 Steer 2021 (Salève model), Cordonnier et al. 2016 (drainage network).
@@ -121,21 +126,28 @@ examples/                      runnable demos, each renders image.png into the C
                                reef warp, `determine_outlets`, `octaved_perlin`),
                                coast_behavior.rs the edge-water recipe (the
                                example-owned replacement for the former core
-                               coast: `water_region`/`beach_region` region
-                               builders + `CoastBehavior`/`BeachRamp` effects,
-                               seeded arc, `COAST_RNG_SEED`) and rendering.rs
-                               the hillshaded rendering (climate-mixed
-                               colormap, `Hillshade`, color math). All examples
-                               build off this map so their outputs compare
-                               apples to apples
+                               coast: `CoastSides` + `water_region`/
+                               `beach_region` region builders +
+                               `CoastBehavior`/`BeachRamp` effects; the beach
+                               line undulates by seeded fBm between min/max
+                               depth, fixed seed `COAST_NOISE_SEED`) and
+                               rendering.rs the hillshaded rendering
+                               (climate-mixed colormap, `Hillshade`, color
+                               math). All examples build off this map so their
+                               outputs compare apples to apples
   terrain_generation_advanced.rs  showcase: renders the shared base map (see
                                common/) — hillshading + climate-mixed colormap
                                (~60 lines)
   data/sample.json             seed nodes: {x, y, erodibility, is_outlet}
-  coast.rs                     no water / partial coast / island (30k sites) — edge water
-                               as the common/coast_behavior.rs recipe; asserts bit-identity
-                               outside the water+beach bands, exactly the requested water,
-                               connected water and land, deterministic → images/out/coast/
+  coast.rs                     no water / two adjacent sides (variable beach
+                               line) / island (30k sites) — edge water as the
+                               common/coast_behavior.rs recipe; asserts
+                               bit-identity outside the water+beach bands,
+                               exactly the requested water, the local band
+                               depth within [min, max] (and really
+                               undulating), the straight case at exactly the
+                               constant depth, connected water and land,
+                               deterministic → images/out/coast/
   prominences.rs               mountains on land / along a coast / on an island (30k sites),
                                two-pass (coast recipe, then Mountain per disk); asserts
                                bit-identity outside the disks, exact prominences, distinct
@@ -319,8 +331,9 @@ The hashes were re-recorded on 2026-12-19 when the lake-removal regression
   generator, `seed_from_u64(PROMINENCE_RNG_SEED)` for the peak locations,
   `seed_from_u64(REGION_RNG_SEED)` for `RegionSpec::Random` blobs) so output is
   reproducible. Keep it that way — don't introduce unseeded randomness. The
-  example-owned edge-water recipe seeds its arc with `COAST_RNG_SEED`
-  (`0x636F617374`, "coast") in `examples/common/coast_behavior.rs`.
+  example-owned edge-water recipe seeds its beach-line fBm with
+  `COAST_NOISE_SEED` (`0x736561`, "sea") in
+  `examples/common/coast_behavior.rs`.
   Region effects introduce **no new RNGs**: the crate never hands an RNG to a
   `RegionEffect` (the trait docs put determinism on the effect itself), and the
   `Mountain` recipe is RNG-free (its summit is the deterministic deepest site
